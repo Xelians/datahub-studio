@@ -115,8 +115,10 @@ by use (general purpose, formats, archives, network clients, databases), each wi
 is trusted in, the reason, and what a worker must not do with it (close a client before returning,
 never let a JDBC URL or a Kafka configuration read the environment…). The file also says which
 libraries are not trusted on purpose, and why. A trusted library is not checked at all. Trust goes
-by `groupId:artifactId` and version range; a version outside the range is checked like any other
-library. Trust is not a security review: the audit does not look for vulnerabilities.
+by `groupId:artifactId`, or by `groupId:*` for a whole group, in every version or in a version
+range (`[2.17.0,)` for 2.17.0 and later, `[2.17.0,3)` up to the next major version); a version
+outside the range is checked like any other library. Trust is not a security review: the audit
+does not look for vulnerabilities.
 
 When a library fails, the build log names it, the class and the rule:
 

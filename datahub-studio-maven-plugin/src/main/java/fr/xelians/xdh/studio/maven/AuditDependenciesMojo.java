@@ -30,7 +30,6 @@ import java.util.stream.Stream;
 import org.apache.maven.artifact.Artifact;
 import org.apache.maven.artifact.versioning.DefaultArtifactVersion;
 import org.apache.maven.artifact.versioning.InvalidVersionSpecificationException;
-import org.apache.maven.artifact.versioning.Restriction;
 import org.apache.maven.artifact.versioning.VersionRange;
 import org.apache.maven.execution.MavenSession;
 import org.apache.maven.plugin.AbstractMojo;
@@ -53,10 +52,11 @@ import org.eclipse.aether.repository.RemoteRepository;
  * to libraries.
  *
  * <p>A dependency is either trusted, and not checked, or checked. It is trusted when the list of
- * trusted libraries names its {@code groupId:artifactId} (or {@code groupId:*}) with a version
- * range that contains its version. Trust goes by coordinates: the jar is the one Maven resolved
- * for these coordinates. A dependency named in the list but in another version is checked like any
- * other, and the build says in which versions it is trusted.
+ * trusted libraries names its {@code groupId:artifactId} (or {@code groupId:*}, every artifact of
+ * the group), in any version or with a version range that contains its version. Trust goes by
+ * coordinates: the jar is the one Maven resolved for these coordinates. A dependency named in the
+ * list but in another version is checked like any other, and the build says in which versions it
+ * is trusted.
  *
  * <p>The list is read from {@code trustedLibraries}, an http(s) URL (by default the file of the
  * datahub-studio repository, set by datahub-studio-worker-parent) or a local path. A downloaded
@@ -322,10 +322,11 @@ public class AuditDependenciesMojo extends AbstractMojo {
   }
 
   /**
-   * Lines {@code groupId:artifactId = versionRange}, {@code *} allowed as artifactId; {@code #}
-   * starts a comment. Each range is bounded above, so that a new major version is never trusted
-   * before someone looked at it; a key appears once. Not java.util.Properties: it would split the
-   * key on the colon.
+   * Lines {@code groupId:artifactId}, {@code *} allowed as artifactId (the whole group); {@code #}
+   * starts a comment. A key alone trusts every version; {@code key = versionRange} trusts the
+   * versions of a Maven range, with or without an upper bound ({@code [2.15,)} is 2.15 and later).
+   * A key appears once. The map holds {@code null} for a key trusted in every version. Not
+   * java.util.Properties: it would split the key on the colon.
    */
   static Map<String, VersionRange> parse(String list) throws MojoExecutionException {
     Map<String, VersionRange> trusted = new LinkedHashMap<>();
@@ -338,22 +339,23 @@ public class AuditDependenciesMojo extends AbstractMojo {
       }
       int eq = line.indexOf('=');
       String key = eq < 0 ? line : line.substring(0, eq).strip();
-      if (eq < 0 || !key.matches("[^:*\\s]+:([^:*\\s]+|\\*)")) {
-        throw new MojoExecutionException("Trusted libraries, line " + n + ": expected groupId:artifactId = versionRange, got: " + line);
+      String spec = eq < 0 ? "" : line.substring(eq + 1).strip();
+      if (!key.matches("[^:*\\s]+:([^:*\\s]+|\\*)")) {
+        throw new MojoExecutionException("Trusted libraries, line " + n + ": expected groupId:artifactId, or groupId:artifactId = versionRange, got: " + line);
       }
       if (trusted.containsKey(key)) {
         throw new MojoExecutionException("Trusted libraries, line " + n + ": " + key + " is already listed, merge the two ranges: " + line);
       }
+      if (spec.isEmpty()) {
+        trusted.put(key, null); // every version
+        continue;
+      }
       try {
-        VersionRange range = VersionRange.createFromVersionSpec(line.substring(eq + 1).strip());
-        // A bare version is a recommendation that matches everything in Maven: require a range
+        VersionRange range = VersionRange.createFromVersionSpec(spec);
+        // A bare version is a recommendation that matches everything in Maven: say what is meant
         if (!range.hasRestrictions()) {
-          throw new InvalidVersionSpecificationException("a version range is required, such as [2.15,3)");
-        }
-        for (Restriction restriction : range.getRestrictions()) {
-          if (restriction.getUpperBound() == null) {
-            throw new InvalidVersionSpecificationException("the range needs an upper bound, such as [2.15,3): the next major version is looked at before it is trusted");
-          }
+          throw new InvalidVersionSpecificationException(
+              "write a range, such as [2.15,) for 2.15 and later or [2.15,3), or no version at all to trust every version");
         }
         trusted.put(key, range);
       } catch (InvalidVersionSpecificationException e) {
@@ -367,9 +369,12 @@ public class AuditDependenciesMojo extends AbstractMojo {
   static String trustRule(Map<String, VersionRange> trusted, Artifact artifact) {
     var version = new DefaultArtifactVersion(artifact.getVersion());
     for (String key : keys(artifact)) {
+      if (!trusted.containsKey(key)) {
+        continue;
+      }
       VersionRange range = trusted.get(key);
-      if (range != null && range.containsVersion(version)) {
-        return key + " = " + range;
+      if (range == null || range.containsVersion(version)) {
+        return rule(key, range);
       }
     }
     return null;
@@ -380,10 +385,14 @@ public class AuditDependenciesMojo extends AbstractMojo {
     List<String> rules = new ArrayList<>();
     for (String key : keys(artifact)) {
       if (trusted.containsKey(key)) {
-        rules.add(key + " = " + trusted.get(key));
+        rules.add(rule(key, trusted.get(key)));
       }
     }
     return rules.isEmpty() ? null : String.join(", ", rules);
+  }
+
+  private static String rule(String key, VersionRange range) {
+    return range == null ? key : key + " = " + range;
   }
 
   private static List<String> keys(Artifact artifact) {

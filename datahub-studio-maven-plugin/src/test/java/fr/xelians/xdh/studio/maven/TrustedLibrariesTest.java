@@ -39,10 +39,25 @@ class TrustedLibrariesTest {
   }
 
   @Test
-  void refusesWhatWouldTrustTooMuch() {
+  void trustsAGroupOrALibraryInEveryVersionOrFromAVersion() throws Exception {
+    Map<String, VersionRange> trusted =
+        AuditDependenciesMojo.parse("org.apache.commons:*\ncom.google.guava:guava =\ncommons-io:commons-io = [2.15,)\n");
+    assertEquals("org.apache.commons:*", AuditDependenciesMojo.trustRule(trusted, artifact("org.apache.commons", "commons-lang3", "3.0")));
+    assertEquals("org.apache.commons:*", AuditDependenciesMojo.trustRule(trusted, artifact("org.apache.commons", "commons-text", "9.9")));
+    assertEquals("com.google.guava:guava", AuditDependenciesMojo.trustRule(trusted, artifact("com.google.guava", "guava", "33.3.1-jre")));
+    assertEquals("commons-io:commons-io = [2.15,)", AuditDependenciesMojo.trustRule(trusted, artifact("commons-io", "commons-io", "3.0")));
+    assertNull(AuditDependenciesMojo.trustRule(trusted, artifact("commons-io", "commons-io", "2.11.0")));
+    // the group is trusted, not the groups that start like it
+    assertNull(AuditDependenciesMojo.trustRule(trusted, artifact("org.apache.commons.other", "lib", "1.0")));
+    assertNull(AuditDependenciesMojo.trustRule(trusted, artifact("com.google.guava", "failureaccess", "1.0")));
+    // an artifact in a trusted version is not reported as trusted in other versions only
+    assertEquals("commons-io:commons-io = [2.15,)", AuditDependenciesMojo.otherVersions(trusted, artifact("commons-io", "commons-io", "2.11.0")));
+  }
+
+  @Test
+  void refusesAnEntryThatDoesNotSayWhatItTrusts() {
     for (String line : new String[] {
         "commons-io:commons-io = 2.20.0", // a bare version matches every version in Maven
-        "commons-io:commons-io = [2.15,)", // no upper bound: the next major version
         "commons-io:commons-io = [2.15,3)\ncommons-io:commons-io = [1,2)", // listed twice
         "commons-io = [2.15,3)",
         "*:* = [1,2)",
