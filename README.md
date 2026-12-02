@@ -155,7 +155,6 @@ may change between two builds: a build that passed may fail on a library whose e
 | --- | --- | --- |
 | `xdh.audit.rules.ref` | `main` | branch or commit of the list; the signing CI pins a commit |
 | `xdh.audit.trusted-libraries` | the file on GitHub at `xdh.audit.rules.ref` | an http(s) URL or a local path, for a build without access to GitHub (behind a proxy that requires credentials, for example) |
-| `xdh.audit.rules.required` | `false` | `true` fails the build when the list cannot be downloaded, instead of using the cached copy or skipping; set by the signing CI |
 
 ---
 

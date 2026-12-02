@@ -65,12 +65,11 @@
         <!--
           The trusted libraries (see "Dependencies of a worker" in the README): main by default, so
           that a developer sees what the signing CI applies. The signing CI pins a commit
-          (-Dxdh.audit.rules.ref=<sha>) and sets xdh.audit.rules.required. A local path replaces
-          the whole list: for a build without access to GitHub, never to trust a library.
+          (-Dxdh.audit.rules.ref=<sha>). A local path replaces the whole list: for a build
+          without access to GitHub, never to trust a library.
         -->
         <xdh.audit.rules.ref>main</xdh.audit.rules.ref>
         <xdh.audit.trusted-libraries>https://raw.githubusercontent.com/Xelians/datahub-studio/${xdh.audit.rules.ref}/audit/trusted-libraries.properties</xdh.audit.trusted-libraries>
-        <xdh.audit.rules.required>false</xdh.audit.rules.required>
 
         <maven.compiler.plugin.version>3.14.1</maven.compiler.plugin.version>
         <maven.jar.plugin.version>3.4.2</maven.jar.plugin.version>

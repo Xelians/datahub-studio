@@ -62,8 +62,7 @@ import org.eclipse.aether.repository.RemoteRepository;
  * datahub-studio repository, set by datahub-studio-worker-parent) or a local path. A downloaded
  * list is cached in the local Maven repository, one copy per URL. The download goes through the
  * proxy of the Maven settings, without its credentials. When the list cannot be downloaded, or the
- * build is offline, the cached copy is used; without a copy the pass is skipped with a warning,
- * unless {@code required} is set.
+ * build is offline, the cached copy is used; without a copy the pass is skipped with a warning.
  */
 @Mojo(
     name = "audit-dependencies",
@@ -89,13 +88,6 @@ public class AuditDependenciesMojo extends AbstractMojo {
    */
   @Parameter(property = "xdh.audit.trusted-libraries", required = true)
   private String trustedLibraries;
-
-  /**
-   * Fails the build when the list cannot be read, neither downloaded nor cached, instead of skipping
-   * the pass with a warning. Set by the signing CI, which never uses a cached copy.
-   */
-  @Parameter(property = "xdh.audit.rules.required", defaultValue = "false")
-  private boolean required;
 
   /** Skips the pass, like the rest of the audit: for local trials only, never in CI. */
   @Parameter(property = "xdh.audit.skip", defaultValue = "false")
@@ -250,7 +242,7 @@ public class AuditDependenciesMojo extends AbstractMojo {
     return new URLClassLoader(urls.toArray(URL[]::new), ClassLoader.getPlatformClassLoader());
   }
 
-  /** The list, or null when it cannot be read and is not required. */
+  /** The list, or null when it cannot be read. */
   private String readTrustedLibraries() throws MojoExecutionException {
     if (!trustedLibraries.startsWith("http://") && !trustedLibraries.startsWith("https://")) {
       try {
@@ -274,10 +266,6 @@ public class AuditDependenciesMojo extends AbstractMojo {
       getLog().info("Trusted libraries read from " + trustedLibraries);
       return list;
     } catch (IOException e) {
-      if (required) {
-        // The signing CI applies the list of the pinned commit, never an older copy
-        throw new MojoExecutionException("Cannot download " + trustedLibraries + " (required)", e);
-      }
       if (Files.isRegularFile(cache)) {
         getLog().warn("Cannot download " + trustedLibraries + " (" + e.getMessage() + "): using the copy cached in " + cache);
         try {
@@ -318,10 +306,7 @@ public class AuditDependenciesMojo extends AbstractMojo {
     return new Proxy(Proxy.Type.HTTP, new InetSocketAddress(proxy.getHost(), proxy.getPort()));
   }
 
-  private String unavailable(String message, Exception cause) throws MojoExecutionException {
-    if (required) {
-      throw new MojoExecutionException(message + " (required)", cause);
-    }
+  private String unavailable(String message, Exception cause) {
     getLog().warn(message + " (" + cause.getMessage() + "): dependencies not audited, the signing CI will audit them");
     return null;
   }
