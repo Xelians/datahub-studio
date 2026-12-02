@@ -4,9 +4,14 @@
   the audit:
     - Enforcer: the SDK in provided scope and in the supported range, no dependency that ships
       Spring, Logback or an AWS SDK;
-    - forbiddenapis: the APIs a worker must not call (fr/xelians/xdh/studio/audit/worker-forbidden-apis.txt
-      in the SDK jar): JVM exit, threads and pools, temporary files outside tempDir(), logging
-      outside XDHProcessLogger, paths built from strings, machine settings;
+    - forbiddenapis: the APIs the code of a worker must not call, from two files of the SDK jar
+      (fr/xelians/xdh/studio/audit/): platform-forbidden-apis.txt (JVM exit, threads and pools,
+      temporary files outside tempDir(), environment variables) and worker-forbidden-apis.txt
+      (logging outside XDHProcessLogger, paths built from strings, system properties, the entry
+      points through which a trusted library reads the environment);
+    - datahub-studio-maven-plugin: platform-forbidden-apis.txt only, checked on the jars the worker
+      ships, except the trusted libraries of audit/trusted-libraries.properties (read from the
+      datahub-studio repository, at xdh.audit.rules.ref);
     - Surefire and Failsafe, for the conformance kit (fr.xelians:datahub-studio-worker-test).
 
   It does not inherit datahub-studio-parent on purpose: a worker must not inherit the Central
@@ -57,6 +62,15 @@
 
         <!-- Set to true to run the build without the audit, never in CI -->
         <xdh.audit.skip>false</xdh.audit.skip>
+        <!--
+          The trusted libraries (see "Dependencies of a worker" in the README): main by default, so
+          that a developer sees what the signing CI applies. The signing CI pins a commit
+          (-Dxdh.audit.rules.ref=<sha>) and sets xdh.audit.rules.required. A local path replaces
+          the whole list: for a build without access to GitHub, never to trust a library.
+        -->
+        <xdh.audit.rules.ref>main</xdh.audit.rules.ref>
+        <xdh.audit.trusted-libraries>https://raw.githubusercontent.com/Xelians/datahub-studio/${xdh.audit.rules.ref}/audit/trusted-libraries.properties</xdh.audit.trusted-libraries>
+        <xdh.audit.rules.required>false</xdh.audit.rules.required>
 
         <maven.compiler.plugin.version>3.14.1</maven.compiler.plugin.version>
         <maven.jar.plugin.version>3.4.2</maven.jar.plugin.version>
@@ -194,10 +208,31 @@
                                     <artifactId>datahub-studio</artifactId>
                                     <version>${datahub-studio.version}</version>
                                     <type>jar</type>
+                                    <path>fr/xelians/xdh/studio/audit/platform-forbidden-apis.txt</path>
+                                </signaturesArtifact>
+                                <signaturesArtifact>
+                                    <groupId>fr.xelians</groupId>
+                                    <artifactId>datahub-studio</artifactId>
+                                    <version>${datahub-studio.version}</version>
+                                    <type>jar</type>
                                     <path>fr/xelians/xdh/studio/audit/worker-forbidden-apis.txt</path>
                                 </signaturesArtifact>
                             </signaturesArtifacts>
                         </configuration>
+                    </execution>
+                </executions>
+            </plugin>
+            <plugin>
+                <groupId>fr.xelians</groupId>
+                <artifactId>datahub-studio-maven-plugin</artifactId>
+                <version>${datahub-studio.version}</version>
+                <executions>
+                    <execution>
+                        <id>xdh-worker-dependencies-audit</id>
+                        <phase>process-classes</phase>
+                        <goals>
+                            <goal>audit-dependencies</goal>
+                        </goals>
                     </execution>
                 </executions>
             </plugin>
@@ -221,6 +256,7 @@
                     </goals>
                     <extraArtifacts>
                         <extraArtifact>fr.xelians:datahub-studio:${datahub-studio.version}:jar</extraArtifact>
+                        <extraArtifact>fr.xelians:datahub-studio-maven-plugin:${datahub-studio.version}:jar</extraArtifact>
                     </extraArtifacts>
                     <showErrors>true</showErrors>
                 </configuration>

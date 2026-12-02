@@ -65,26 +65,97 @@ platform:
 | Check | Phase | Fails when |
 | --- | --- | --- |
 | Maven Enforcer | `validate` | the SDK is not `provided`, or older than 4.3.0; a dependency ships Spring, Logback or an AWS SDK |
-| forbiddenapis | `process-classes` | the worker calls an API it must not use (below) |
+| forbiddenapis | `process-classes` | the code of the worker calls an API it must not use (below) |
+| datahub-studio-maven-plugin | `process-classes` | a library the worker ships calls an API that harms the platform, and is not trusted (see [Dependencies of a worker](#dependencies-of-a-worker)) |
 
-The forbidden APIs are listed in the SDK jar
-(`fr/xelians/xdh/studio/audit/worker-forbidden-apis.txt`), each with the reason given in the
-build log:
+The forbidden APIs are listed in two files of the SDK jar, in `fr/xelians/xdh/studio/audit/`,
+each with the reason given in the build log. `platform-forbidden-apis.txt` holds what harms the
+platform or the other workers sharing its JVM; it applies to the worker and to the libraries it
+ships:
 
 - stopping the JVM (`System.exit`, `Runtime.halt`);
 - creating threads or pools (`Thread#start`, `Executors`, `ForkJoinPool`, `Timer`, asynchronous
   `CompletableFuture`, parallel streams): a worker runs in the thread the platform gives it, see
   [Execution Model](#execution-model). `Thread.sleep` stays allowed;
 - temporary files outside `WorkerContext.tempDir()` (`File.createTempFile` without a directory);
+- reading environment variables (`System.getenv`): the environment of the platform holds its
+  settings and secrets.
+
+`worker-forbidden-apis.txt` holds how the code of the worker is written; it applies to the worker
+only:
+
 - logging outside `XDHProcessLogger` (`System.out`, SLF4J, Logback, `java.util.logging`);
 - building a path from a string or a URI (`Paths.get`, `Path.of`, `new File(String)`…);
-- reading machine settings (`System.getenv`, `System.getProperty`).
+- reading machine settings (`System.getProperty`);
+- the entry points through which a trusted library reads the environment or the credentials of
+  the platform (`StringSubstitutor.createInterpolator()` of commons-text, `EnvScalarConstructor`
+  of snakeyaml, the environment and IAM credential providers of MinIO): the library stays usable,
+  without them.
 
-These rules see the code of the worker only. What a library does at run time (a thread it starts,
-a file it writes elsewhere) is the job of the conformance kit, to come in
+What the code actually does at run time is the job of the conformance kit, to come in
 `datahub-studio-worker-test`.
 
 `-Dxdh.audit.skip=true` runs a build without the audit, for local trials only.
+
+#### Dependencies of a worker
+
+The libraries a worker ships, its `compile` and `runtime` dependencies, transitive ones included,
+run in the JVM of the platform: they are checked against `platform-forbidden-apis.txt`. Only
+these rules: a library logs through SLF4J (the platform provides the binding), opens the paths
+the worker hands it and reads `line.separator`, which the worker itself must not do but which
+harms no one. `provided` and `test` dependencies are not shipped, so not checked. Each jar is
+checked whole, the classes of every Java release of a multi-release jar included; so is a module
+of the same build.
+
+Most libraries pass as they are: jackson, gson, jsoup, commons-csv, pdfbox, jdom2, dom4j, jaxb,
+json-path, jjwt, fastexcel, sqlite-jdbc… Others call these APIs for a known reason: a connection
+pool of an HTTP client, the `main()` of a command-line tool shipped in the jar. These are the
+trusted libraries, listed in [`audit/trusted-libraries.properties`](audit/trusted-libraries.properties)
+by use (general purpose, formats, archives, network clients, databases), each with the versions it
+is trusted in, the reason, and what a worker must not do with it (close a client before returning,
+never let a JDBC URL or a Kafka configuration read the environment…). The file also says which
+libraries are not trusted on purpose, and why. A trusted library is not checked at all. Trust goes
+by `groupId:artifactId` and version range; a version outside the range is checked like any other
+library. Trust is not a security review: the audit does not look for vulnerabilities.
+
+When a library fails, the build log names it, the class and the rule:
+
+```
+[ERROR] [org.example:fast-csv:1.2.0] Forbidden method invocation: java.lang.Thread#start() [A worker runs in the thread the platform gives it: ...]
+[ERROR] [org.example:fast-csv:1.2.0]   in org.example.fastcsv.AsyncReader (AsyncReader.java:42)
+[WARNING] commons-io:commons-io:2.11.0 is trusted in other versions only (commons-io:commons-io = [2.20.0,3)): its code is checked. If it fails, align its version in <dependencyManagement>
+```
+
+In that order:
+
+1. The library is trusted in another version: align its version in `<dependencyManagement>`,
+   often a transitive dependency pulled in an old version.
+2. The library is a transitive dependency the worker does not need: exclude it with an
+   `<exclusion>`.
+3. Another library does the job without the call: use it.
+4. The call is harmless: propose the library in a pull request on
+   `audit/trusted-libraries.properties`, with the version, the rule it touches (copy the lines of
+   the build log) and why it is harmless. Once merged on `main`, every build sees it.
+
+A local list (`xdh.audit.trusted-libraries`, below) replaces the whole list and does not trust a
+library for good: the signing CI, the build that signs a worker for the platform, only reads the
+list of this repository.
+
+#### Where the list is read
+
+The build reads the list on `main` of this repository, so a developer sees what the signing CI
+applies, and keeps a copy in the local Maven repository
+(`~/.m2/repository/.cache/datahub-studio/`). The download goes through the proxy of the Maven
+settings (`settings.xml`, `nonProxyHosts` included), without its credentials. When the list cannot
+be downloaded, or the build is offline (`mvn -o`), the build uses that copy; without a copy it
+warns and does not check the dependencies, and the signing CI checks them anyway. A list on `main`
+may change between two builds: a build that passed may fail on a library whose entry was narrowed.
+
+| Property | Default | Use |
+| --- | --- | --- |
+| `xdh.audit.rules.ref` | `main` | branch or commit of the list; the signing CI pins a commit |
+| `xdh.audit.trusted-libraries` | the file on GitHub at `xdh.audit.rules.ref` | an http(s) URL or a local path, for a build without access to GitHub (behind a proxy that requires credentials, for example) |
+| `xdh.audit.rules.required` | `false` | `true` fails the build when the list cannot be downloaded, instead of using the cached copy or skipping; set by the signing CI |
 
 ---
 
