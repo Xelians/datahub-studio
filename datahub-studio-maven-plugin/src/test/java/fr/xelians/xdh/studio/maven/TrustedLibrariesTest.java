@@ -7,6 +7,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.List;
 import java.util.Map;
 import org.apache.maven.artifact.DefaultArtifact;
 import org.apache.maven.artifact.handler.DefaultArtifactHandler;
@@ -52,6 +53,31 @@ class TrustedLibrariesTest {
     assertNull(AuditDependenciesMojo.trustRule(trusted, artifact("com.google.guava", "failureaccess", "1.0")));
     // an artifact in a trusted version is not reported as trusted in other versions only
     assertEquals("commons-io:commons-io = [2.15,)", AuditDependenciesMojo.otherVersions(trusted, artifact("commons-io", "commons-io", "2.11.0")));
+  }
+
+  @Test
+  void trustsWhatATrustedLibraryPulls() throws Exception {
+    Map<String, VersionRange> trusted = AuditDependenciesMojo.parse("org.apache.tika:*\n");
+    DefaultArtifact worker = artifact("fr.example", "worker-lib", "1.0");
+    DefaultArtifact tika = artifact("org.apache.tika", "tika-parsers", "2.6.0");
+    DefaultArtifact pulledByTika = artifact("com.github.junrar", "junrar", "7.5.2");
+    DefaultArtifact pulledDeeper = artifact("net.byteseek", "byteseek", "2.0.3");
+    DefaultArtifact pulledByWorker = artifact("org.example", "other", "1.0");
+    String project = "fr.example:worker:jar:1.0";
+    tika.setDependencyTrail(List.of(project, tika.getId()));
+    worker.setDependencyTrail(List.of(project, worker.getId()));
+    pulledByTika.setDependencyTrail(List.of(project, tika.getId(), pulledByTika.getId()));
+    pulledDeeper.setDependencyTrail(List.of(project, worker.getId(), tika.getId(), pulledByTika.getId(), pulledDeeper.getId()));
+    pulledByWorker.setDependencyTrail(List.of(project, worker.getId(), pulledByWorker.getId()));
+    List<org.apache.maven.artifact.Artifact> all = List.of(worker, tika, pulledByTika, pulledDeeper, pulledByWorker);
+
+    assertEquals("org.apache.tika:tika-parsers:2.6.0, org.apache.tika:*", AuditDependenciesMojo.trustedThrough(trusted, pulledByTika, all));
+    assertEquals("org.apache.tika:tika-parsers:2.6.0, org.apache.tika:*", AuditDependenciesMojo.trustedThrough(trusted, pulledDeeper, all));
+    // not through a trusted library: a direct dependency, and what an untrusted library pulls
+    assertNull(AuditDependenciesMojo.trustedThrough(trusted, worker, all));
+    assertNull(AuditDependenciesMojo.trustedThrough(trusted, pulledByWorker, all));
+    // the trusted library itself is trusted by its own rule, not through another
+    assertNull(AuditDependenciesMojo.trustedThrough(trusted, tika, all));
   }
 
   @Test

@@ -117,8 +117,10 @@ never let a JDBC URL or a Kafka configuration read the environment…). The file
 libraries are not trusted on purpose, and why. A trusted library is not checked at all. Trust goes
 by `groupId:artifactId`, or by `groupId:*` for a whole group, in every version or in a version
 range (`[2.17.0,)` for 2.17.0 and later, `[2.17.0,3)` up to the next major version); a version
-outside the range is checked like any other library. Trust is not a security review: the audit
-does not look for vulnerabilities.
+outside the range is checked like any other library. Trusting a library is trusting what it
+pulls: a dependency that comes to the worker through a trusted library is not checked either,
+unless the worker also declares it itself. Trust is not a security review: the audit does not
+look for vulnerabilities.
 
 When a library breaks a rule, the build log names it, the class and the rule. By default the
 build goes on with these warnings (`xdh.audit.dependencies`, below): a developer is not blocked by

@@ -19,6 +19,7 @@ import java.nio.file.StandardCopyOption;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.util.ArrayList;
+import java.util.Collection;
 import java.util.HexFormat;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -57,6 +58,11 @@ import org.eclipse.aether.repository.RemoteRepository;
  * coordinates: the jar is the one Maven resolved for these coordinates. A dependency named in the
  * list but in another version is checked like any other, and the build says in which versions it
  * is trusted.
+ *
+ * <p>Trusting a library is trusting what it pulls: a dependency that comes to the worker through
+ * a trusted library is trusted too, whatever its own coordinates. Maven keeps one path per
+ * dependency, the nearest: a library the worker also declares itself comes through the worker,
+ * and is checked.
  *
  * <p>The list is read from {@code trustedLibraries}, an http(s) URL (by default the file of the
  * datahub-studio repository, set by datahub-studio-worker-parent) or a local path. A downloaded
@@ -139,6 +145,11 @@ public class AuditDependenciesMojo extends AbstractMojo {
         String rule = trustRule(trusted, artifact);
         if (rule != null) {
           getLog().info("Trusted: " + id + " (" + rule + ")");
+          continue;
+        }
+        String through = trustedThrough(trusted, artifact, project.getArtifacts());
+        if (through != null) {
+          getLog().info("Trusted: " + id + " (through " + through + ")");
           continue;
         }
         String other = otherVersions(trusted, artifact);
@@ -401,6 +412,29 @@ public class AuditDependenciesMojo extends AbstractMojo {
       VersionRange range = trusted.get(key);
       if (range == null || range.containsVersion(version)) {
         return rule(key, range);
+      }
+    }
+    return null;
+  }
+
+  /**
+   * The trusted library through which the artifact comes to the worker, with the rule that trusts
+   * it, or null. Read on the dependency trail of the artifact: the project, then each dependency
+   * down to the artifact itself.
+   */
+  static String trustedThrough(Map<String, VersionRange> trusted, Artifact artifact, Collection<Artifact> all) {
+    List<String> trail = artifact.getDependencyTrail();
+    if (trail == null || trail.size() < 3) {
+      return null; // a direct dependency of the worker
+    }
+    for (String ancestor : trail.subList(1, trail.size() - 1)) {
+      for (Artifact candidate : all) {
+        if (ancestor.equals(candidate.getId())) {
+          String rule = trustRule(trusted, candidate);
+          if (rule != null) {
+            return candidate.getGroupId() + ":" + candidate.getArtifactId() + ":" + candidate.getVersion() + ", " + rule;
+          }
+        }
       }
     }
     return null;
