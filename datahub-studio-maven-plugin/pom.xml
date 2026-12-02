@@ -1,0 +1,86 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  Maven plugin of the worker audit, run by datahub-studio-worker-parent. Its audit-dependencies goal
+  is the second pass of the audit: the rules that protect the platform
+  (fr/xelians/xdh/studio/audit/platform-forbidden-apis.txt in the SDK jar), checked on the jars a
+  worker ships, except the trusted libraries listed in audit/trusted-libraries.properties.
+-->
+<project xmlns="http://maven.apache.org/POM/4.0.0"
+         xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+         xsi:schemaLocation="http://maven.apache.org/POM/4.0.0 http://maven.apache.org/xsd/maven-4.0.0.xsd">
+    <modelVersion>4.0.0</modelVersion>
+
+    <parent>
+        <groupId>fr.xelians</groupId>
+        <artifactId>datahub-studio-parent</artifactId>
+        <version>4.3.0</version>
+    </parent>
+
+    <artifactId>datahub-studio-maven-plugin</artifactId>
+    <packaging>maven-plugin</packaging>
+
+    <name>datahub-studio-maven-plugin</name>
+    <description>Audit of the dependencies of a Xelians DataHub worker</description>
+
+    <properties>
+        <maven.version>3.9.9</maven.version>
+        <maven.plugin.tools.version>3.15.1</maven.plugin.tools.version>
+        <forbiddenapis.version>3.11</forbiddenapis.version>
+        <junit.version>5.11.4</junit.version>
+    </properties>
+
+    <dependencies>
+        <!-- The signatures the dependencies are checked against: the ones the worker's own classes are checked against -->
+        <dependency>
+            <groupId>fr.xelians</groupId>
+            <artifactId>datahub-studio</artifactId>
+            <version>${project.version}</version>
+        </dependency>
+        <dependency>
+            <groupId>de.thetaphi</groupId>
+            <artifactId>forbiddenapis</artifactId>
+            <version>${forbiddenapis.version}</version>
+        </dependency>
+        <dependency>
+            <groupId>org.apache.maven</groupId>
+            <artifactId>maven-plugin-api</artifactId>
+            <version>${maven.version}</version>
+            <scope>provided</scope>
+        </dependency>
+        <dependency>
+            <groupId>org.apache.maven</groupId>
+            <artifactId>maven-core</artifactId>
+            <version>${maven.version}</version>
+            <scope>provided</scope>
+        </dependency>
+        <dependency>
+            <groupId>org.apache.maven.plugin-tools</groupId>
+            <artifactId>maven-plugin-annotations</artifactId>
+            <version>${maven.plugin.tools.version}</version>
+            <scope>provided</scope>
+        </dependency>
+        <dependency>
+            <groupId>org.junit.jupiter</groupId>
+            <artifactId>junit-jupiter</artifactId>
+            <version>${junit.version}</version>
+            <scope>test</scope>
+        </dependency>
+    </dependencies>
+
+    <build>
+        <plugins>
+            <plugin>
+                <groupId>org.apache.maven.plugins</groupId>
+                <artifactId>maven-plugin-plugin</artifactId>
+                <version>${maven.plugin.tools.version}</version>
+                <configuration>
+                    <goalPrefix>datahub-studio</goalPrefix>
+                    <!-- No mojo comes from a dependency: do not parse their sources (forbiddenapis ships unparsable tests) -->
+                    <mojoDependencies>
+                        <mojoDependency>none:none</mojoDependency>
+                    </mojoDependencies>
+                </configuration>
+            </plugin>
+        </plugins>
+    </build>
+</project>

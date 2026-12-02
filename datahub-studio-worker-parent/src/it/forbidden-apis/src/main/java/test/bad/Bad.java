@@ -12,6 +12,8 @@ import java.util.concurrent.ForkJoinPool;
 public class Bad {
 	void all() throws Exception {
 		System.exit(1);
+		new ProcessBuilder("ls").start();
+		Runtime.getRuntime().exec("ls");
 		new Thread(() -> { }).start();
 		Executors.newFixedThreadPool(2);
 		new ForkJoinPool();

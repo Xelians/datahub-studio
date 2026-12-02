@@ -1,6 +1,8 @@
 def log = new File(basedir, 'build.log').text
 [
     'Forbidden method invocation: java.lang.System#exit(int)',
+    'Forbidden class/interface use: java.lang.ProcessBuilder',
+    'Forbidden method invocation: java.lang.Runtime#exec(java.lang.String)',
     'Forbidden method invocation: java.lang.Thread#start()',
     'Forbidden class/interface use: java.util.concurrent.Executors',
     'Forbidden class/interface use: java.util.concurrent.ForkJoinPool',
