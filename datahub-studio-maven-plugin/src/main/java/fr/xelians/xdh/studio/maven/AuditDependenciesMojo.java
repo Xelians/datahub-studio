@@ -89,6 +89,15 @@ public class AuditDependenciesMojo extends AbstractMojo {
   @Parameter(property = "xdh.audit.trusted-libraries", required = true)
   private String trustedLibraries;
 
+  /**
+   * What a dependency that breaks a rule does to the build: {@code warn} (default) lists it and
+   * lets the build go on, {@code fail} fails the build, {@code skip} does not check the
+   * dependencies. The rules on the code of the worker itself always fail the build. A worker is
+   * signed for the platform only when its dependencies pass, whatever this setting.
+   */
+  @Parameter(property = "xdh.audit.dependencies", defaultValue = "warn")
+  private String dependencies;
+
   /** Skips the pass, like the rest of the audit: for local trials only, never in CI. */
   @Parameter(property = "xdh.audit.skip", defaultValue = "false")
   private boolean skip;
@@ -97,6 +106,13 @@ public class AuditDependenciesMojo extends AbstractMojo {
   public void execute() throws MojoExecutionException, MojoFailureException {
     if (skip) {
       getLog().info("Audit of the dependencies skipped (xdh.audit.skip)");
+      return;
+    }
+    if (!List.of("warn", "fail", "skip").contains(dependencies)) {
+      throw new MojoExecutionException("xdh.audit.dependencies must be warn, fail or skip, got: " + dependencies);
+    }
+    if ("skip".equals(dependencies)) {
+      getLog().info("Audit of the dependencies skipped (xdh.audit.dependencies=skip)");
       return;
     }
     // A jar, or the classes directory of another module of the same reactor build
@@ -139,13 +155,17 @@ public class AuditDependenciesMojo extends AbstractMojo {
     }
 
     if (!refused.isEmpty()) {
-      throw new MojoFailureException(
+      String message =
           "These dependencies call APIs that harm the platform (see the lines above): "
               + String.join(", ", refused)
               + ". Remove them (an <exclusion> for a transitive one), move to a version trusted in the list,"
               + " or propose them in audit/trusted-libraries.properties of https://github.com/Xelians/datahub-studio"
               + " with the reason of each call. Trusted libraries read from "
-              + trustedLibraries);
+              + trustedLibraries;
+      if ("fail".equals(dependencies)) {
+        throw new MojoFailureException(message);
+      }
+      getLog().warn(message + ". The build goes on (xdh.audit.dependencies=warn): a worker that ships them is not signed for the platform");
     }
   }
 
@@ -195,7 +215,13 @@ public class AuditDependenciesMojo extends AbstractMojo {
   private Checker checker(ClassLoader loader, String signatures, String id) throws IOException, MojoExecutionException {
     Logger logger =
         new Logger() {
-          public void error(String msg) { getLog().error("[" + id + "] " + msg); }
+          public void error(String msg) {
+            if ("fail".equals(dependencies)) {
+              getLog().error("[" + id + "] " + msg);
+            } else {
+              getLog().warn("[" + id + "] " + msg);
+            }
+          }
           public void warn(String msg) { getLog().debug("[" + id + "] " + msg); }
           public void info(String msg) { getLog().debug("[" + id + "] " + msg); }
           public void debug(String msg) { getLog().debug("[" + id + "] " + msg); }

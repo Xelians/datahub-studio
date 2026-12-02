@@ -120,11 +120,13 @@ range (`[2.17.0,)` for 2.17.0 and later, `[2.17.0,3)` up to the next major versi
 outside the range is checked like any other library. Trust is not a security review: the audit
 does not look for vulnerabilities.
 
-When a library fails, the build log names it, the class and the rule:
+When a library breaks a rule, the build log names it, the class and the rule. By default the
+build goes on with these warnings (`xdh.audit.dependencies`, below): a developer is not blocked by
+a library that is not in the list yet, but a worker that ships it is not signed for the platform.
 
 ```
-[ERROR] [org.example:fast-csv:1.2.0] Forbidden method invocation: java.lang.Thread#start() [A worker runs in the thread the platform gives it: ...]
-[ERROR] [org.example:fast-csv:1.2.0]   in org.example.fastcsv.AsyncReader (AsyncReader.java:42)
+[WARNING] [org.example:fast-csv:1.2.0] Forbidden method invocation: java.lang.Thread#start() [A worker runs in the thread the platform gives it: ...]
+[WARNING] [org.example:fast-csv:1.2.0]   in org.example.fastcsv.AsyncReader (AsyncReader.java:42)
 [WARNING] commons-io:commons-io:2.11.0 is trusted in other versions only (commons-io:commons-io = [2.20.0,3)): its code is checked. If it fails, align its version in <dependencyManagement>
 ```
 
@@ -155,6 +157,7 @@ may change between two builds: a build that passed may fail on a library whose e
 
 | Property | Default | Use |
 | --- | --- | --- |
+| `xdh.audit.dependencies` | `warn` | what a dependency that breaks a rule does to the build: `warn` lists it and lets the build go on, `fail` fails the build, `skip` does not check the dependencies. The rules on the code of the worker always fail the build |
 | `xdh.audit.rules.ref` | `main` | branch or commit of the list; the signing CI pins a commit |
 | `xdh.audit.trusted-libraries` | the file on GitHub at `xdh.audit.rules.ref` | an http(s) URL or a local path, for a build without access to GitHub (behind a proxy that requires credentials, for example) |
 

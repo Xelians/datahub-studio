@@ -68,6 +68,11 @@
           (-Dxdh.audit.rules.ref=<sha>). A local path replaces the whole list: for a build
           without access to GitHub, never to trust a library.
         -->
+        <!--
+          What a dependency that breaks a rule does to the build: warn (lists it, the build goes
+          on), fail or skip. The rules on the code of the worker always fail the build.
+        -->
+        <xdh.audit.dependencies>warn</xdh.audit.dependencies>
         <xdh.audit.rules.ref>main</xdh.audit.rules.ref>
         <xdh.audit.trusted-libraries>https://raw.githubusercontent.com/Xelians/datahub-studio/${xdh.audit.rules.ref}/audit/trusted-libraries.properties</xdh.audit.trusted-libraries>
 
