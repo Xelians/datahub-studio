@@ -5,7 +5,7 @@
     - Enforcer: the SDK in provided scope and in the supported range, no dependency that ships
       Spring, Logback or an AWS SDK;
     - forbiddenapis: the APIs the code of a worker must not call, from two files of the SDK jar
-      (fr/xelians/xdh/studio/audit/): platform-forbidden-apis.txt (JVM exit, threads and pools,
+      (fr/xelians/xdh/studio/audit/): platform-forbidden-apis.txt (JVM exit, processes, threads and pools,
       temporary files outside tempDir(), environment variables) and worker-forbidden-apis.txt
       (logging outside XDHProcessLogger, paths built from strings, system properties, the entry
       points through which a trusted library reads the environment);

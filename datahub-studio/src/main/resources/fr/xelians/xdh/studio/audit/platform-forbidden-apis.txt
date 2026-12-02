@@ -36,6 +36,15 @@ java.util.concurrent.CompletableFuture#supplyAsync(java.util.function.Supplier)
 java.util.Collection#parallelStream()
 java.util.stream.BaseStream#parallel()
 
+@defaultMessage A worker starts no process: a child process escapes the thread, the timeout and the temporary directory the platform gives, and inherits its environment
+java.lang.ProcessBuilder
+java.lang.Runtime#exec(java.lang.String)
+java.lang.Runtime#exec(java.lang.String[])
+java.lang.Runtime#exec(java.lang.String,java.lang.String[])
+java.lang.Runtime#exec(java.lang.String[],java.lang.String[])
+java.lang.Runtime#exec(java.lang.String,java.lang.String[],java.io.File)
+java.lang.Runtime#exec(java.lang.String[],java.lang.String[],java.io.File)
+
 @defaultMessage Temporary files go under WorkerContext.tempDir(), which the platform deletes after each execution: pass it as the directory
 java.io.File#createTempFile(java.lang.String,java.lang.String)
 java.nio.file.Files#createTempFile(java.lang.String,java.lang.String,java.nio.file.attribute.FileAttribute[])

@@ -47,7 +47,7 @@ import org.eclipse.aether.repository.RemoteRepository;
 /**
  * Second pass of the worker audit: checks the code a worker ships (its {@code compile} and {@code
  * runtime} dependencies) against the rules that protect the platform, {@code
- * fr/xelians/xdh/studio/audit/platform-forbidden-apis.txt} in the SDK jar: no JVM exit, no thread
+ * fr/xelians/xdh/studio/audit/platform-forbidden-apis.txt} in the SDK jar: no JVM exit, no process, no thread
  * nor pool, no temporary file outside {@code WorkerContext.tempDir()}, no environment variable. The
  * rules on how the worker's own code is written (logging, paths, system properties) are not applied
  * to libraries.

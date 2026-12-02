@@ -122,6 +122,11 @@ pulls: a dependency that comes to the worker through a trusted library is not ch
 unless the worker also declares it itself. Trust is not a security review: the audit does not
 look for vulnerabilities.
 
+Trust goes by coordinates, and the jar of a trusted library is not opened: the build trusts the
+jar Maven resolved under these coordinates. On a developer machine that is enough. Whoever signs
+a worker for the platform must resolve the jars from Maven Central or the Xelians repository only,
+in an empty local repository, and ignore the repositories the POM of the worker declares.
+
 When a library breaks a rule, the build log names it, the class and the rule. By default the
 build goes on with these warnings (`xdh.audit.dependencies`, below): a developer is not blocked by
 a library that is not in the list yet, but a worker that ships it is not signed for the platform.
