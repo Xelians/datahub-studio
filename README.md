@@ -141,7 +141,10 @@ build of a worker that does not pass. A worker passes when:
 - every collector, transformer and sender of the module was executed at least once under the
   harness;
 - no execution broke a rule above, even in a test that expected it;
-- every line of the module is run under the harness: what is not run there is not watched.
+- every line of the module is run under the harness: what is not run there is not watched;
+- the jar holds nothing else: each of its classes is, byte for byte, a class of the module as it
+  was audited or a class of a declared dependency. Nothing is added to the jar after the tests,
+  and a library is shipped as it is (a shaded jar is fine, a relocated or rewritten class is not).
 
 **Only the lines run under the harness count.** A line run by another test (a unit test that calls
 a class of the worker directly) is not covered for the audit: everything is tested through

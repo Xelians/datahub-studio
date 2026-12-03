@@ -28,6 +28,8 @@ import java.util.Map;
 import java.util.Properties;
 import java.util.TreeMap;
 import java.util.stream.Stream;
+import java.util.zip.ZipEntry;
+import java.util.zip.ZipFile;
 import org.apache.maven.plugin.AbstractMojo;
 import org.apache.maven.plugin.MojoExecutionException;
 import org.apache.maven.plugin.MojoFailureException;
@@ -57,7 +59,7 @@ import org.apache.maven.project.MavenProject;
 @Mojo(
     name = "audit-execution",
     defaultPhase = LifecyclePhase.VERIFY,
-    requiresDependencyResolution = ResolutionScope.COMPILE,
+    requiresDependencyResolution = ResolutionScope.COMPILE_PLUS_RUNTIME,
     threadSafe = true)
 public class AuditExecutionMojo extends AbstractMojo {
 
@@ -104,6 +106,7 @@ public class AuditExecutionMojo extends AbstractMojo {
     List<String> errors = new ArrayList<>(executionErrors(workers, readReports(), executions));
     Coverage covered = readCoverage();
     errors.addAll(covered.errors());
+    errors.addAll(readJar());
 
     executions.forEach((worker, count) -> getLog().info("Executed " + count + " time(s) under the harness: " + worker));
     if (!errors.isEmpty()) {
@@ -218,6 +221,89 @@ public class AuditExecutionMojo extends AbstractMojo {
       return coverage(lines);
     } catch (IOException e) {
       throw new MojoExecutionException("Cannot read what the harness recorded in " + reports, e);
+    }
+  }
+
+  /**
+   * What the jar holds that was not audited. Each class of the jar is, byte for byte, either a
+   * class of the module (the ones the executions ran) or a class of a dependency the worker
+   * declares: nothing is added to the jar after the tests, and no class is replaced.
+   *
+   * @param jar the jar the build made
+   * @param classes the directory of the compiled classes of the module
+   * @param dependencies the jars of the dependencies the worker ships or is given
+   */
+  static List<String> jarErrors(File jar, Path classes, List<File> dependencies) throws IOException {
+    Map<String, Set<String>> known = new HashMap<>();
+    for (File dependency : dependencies) {
+      if (!dependency.isFile()) {
+        continue;
+      }
+      try (ZipFile zip = new ZipFile(dependency)) {
+        for (ZipEntry entry : java.util.Collections.list(zip.entries())) {
+          if (entry.getName().endsWith(".class")) {
+            try (InputStream in = zip.getInputStream(entry)) {
+              known.computeIfAbsent(entry.getName(), n -> new HashSet<>()).add(sha256(in));
+            }
+          }
+        }
+      }
+    }
+    List<String> errors = new ArrayList<>();
+    try (ZipFile zip = new ZipFile(jar)) {
+      for (ZipEntry entry : java.util.Collections.list(zip.entries())) {
+        String name = entry.getName();
+        if (!name.endsWith(".class")) {
+          continue;
+        }
+        String content;
+        try (InputStream in = zip.getInputStream(entry)) {
+          content = sha256(in);
+        }
+        Path own = classes.resolve(name).normalize();
+        boolean audited = own.startsWith(classes) && Files.isRegularFile(own);
+        if (audited) {
+          try (InputStream in = Files.newInputStream(own)) {
+            audited = content.equals(sha256(in));
+          }
+        }
+        if (!audited && !known.getOrDefault(name, Set.of()).contains(content)) {
+          errors.add(jar.getName() + " holds " + name + ", which is neither a class of the module as it was audited nor a class of a declared dependency:"
+              + " nothing is added to the jar after the tests, and a library is shipped as it is (not relocated, not rewritten)");
+        }
+      }
+    }
+    return errors;
+  }
+
+  private List<String> readJar() throws MojoExecutionException {
+    File jar = project.getArtifact().getFile();
+    if (jar == null || !jar.isFile()) {
+      return List.of("No jar to audit: the goal runs after the package phase (mvn verify)");
+    }
+    List<File> dependencies = new ArrayList<>();
+    for (org.apache.maven.artifact.Artifact artifact : project.getArtifacts()) {
+      if (artifact.getFile() != null) {
+        dependencies.add(artifact.getFile());
+      }
+    }
+    try {
+      return jarErrors(jar, Path.of(project.getBuild().getOutputDirectory()), dependencies);
+    } catch (IOException e) {
+      throw new MojoExecutionException("Cannot read " + jar, e);
+    }
+  }
+
+  private static String sha256(InputStream in) throws IOException {
+    try {
+      MessageDigest digest = MessageDigest.getInstance("SHA-256");
+      byte[] buffer = new byte[1 << 16];
+      for (int n; (n = in.read(buffer)) > 0; ) {
+        digest.update(buffer, 0, n);
+      }
+      return HexFormat.of().formatHex(digest.digest());
+    } catch (NoSuchAlgorithmException e) {
+      throw new IllegalStateException(e);
     }
   }
 
