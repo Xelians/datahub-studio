@@ -141,8 +141,21 @@ build of a worker that does not pass. A worker passes when:
 - every collector, transformer and sender of the module was executed at least once under the
   harness;
 - no execution broke a rule above, even in a test that expected it;
-- the tests cover every line of the module (JaCoCo, unit and integration tests together): what
-  is not run is not watched.
+- every line of the module is run under the harness: what is not run there is not watched.
+
+**Only the lines run under the harness count.** A line run by another test (a unit test that calls
+a class of the worker directly) is not covered for the audit: everything is tested through
+`collect`, `transform` and `send`, error cases included. In practice:
+
+- create the worker after the harness, inside its block, so that its constructor counts:
+  `try (WorkerHarness harness = WorkerHarness.create()) { harness.transform(new MyTransformer(...)); }`;
+- reach each branch by what the worker receives: the files of the input bin, the body of the
+  webhook, the store, what the stand-in of the external system answers;
+- a helper class of the module is covered by the executions that use it, not by its own unit test;
+- the directory-based method a bin-based worker must still declare (deprecated, never called for
+  it) is not asked to be run.
+
+The build log names each class with the number of lines no execution ran.
 
 | Property | Default | Use |
 | --- | --- | --- |

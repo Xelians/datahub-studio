@@ -257,9 +257,9 @@
                 </executions>
             </plugin>
             <!--
-              Coverage of the tests, unit and integration: the audit of the executions asks for
-              every line. A worker that sets the argLine of Surefire or Failsafe keeps @{argLine}
-              in it.
+              The agent that records the lines run: the harness sets apart what each execution of a
+              worker runs, and the audit of the executions asks for every line there. A worker that
+              sets the argLine of Surefire or Failsafe keeps @{argLine} in it.
             -->
             <plugin>
                 <groupId>org.jacoco</groupId>
@@ -270,13 +270,6 @@
                         <id>xdh-worker-coverage-agent</id>
                         <goals>
                             <goal>prepare-agent</goal>
-                        </goals>
-                    </execution>
-                    <execution>
-                        <id>xdh-worker-coverage-report</id>
-                        <phase>post-integration-test</phase>
-                        <goals>
-                            <goal>report</goal>
                         </goals>
                     </execution>
                 </executions>

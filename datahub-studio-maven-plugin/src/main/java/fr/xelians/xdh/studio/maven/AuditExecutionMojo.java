@@ -1,5 +1,13 @@
 package fr.xelians.xdh.studio.maven;
 
+import org.jacoco.core.tools.ExecFileLoader;
+import org.jacoco.core.analysis.IMethodCoverage;
+import org.jacoco.core.analysis.IClassCoverage;
+import org.jacoco.core.analysis.CoverageBuilder;
+import org.jacoco.core.analysis.Analyzer;
+import java.util.Set;
+import java.util.HashSet;
+import java.util.HashMap;
 import java.io.File;
 import java.io.IOException;
 import java.io.InputStream;
@@ -69,9 +77,9 @@ public class AuditExecutionMojo extends AbstractMojo {
   @Parameter(defaultValue = "${project.build.directory}/xdh-execution-audit", required = true)
   private File reports;
 
-  /** The coverage of the tests, as JaCoCo reports it. */
-  @Parameter(defaultValue = "${project.build.directory}/site/jacoco/jacoco.csv", required = true)
-  private File coverage;
+  // For each bin-based worker, the directory-based methods of the SDK it must still declare:
+  // deprecated, never called by the platform for it, so not asked to be run
+  private final Map<String, Set<String>> legacyMethods = new HashMap<>();
 
   /** Where to write the attestation of a worker that passes; nothing is written otherwise. */
   @Parameter(property = "xdh.audit.attestation")
@@ -147,48 +155,69 @@ public class AuditExecutionMojo extends AbstractMojo {
     return errors;
   }
 
-  /** The lines covered, and one error per class that has lines the tests did not run. */
+  /** The lines covered, and one error per class that has lines no execution under the harness ran. */
   record Coverage(long lines, List<String> errors) {}
 
-  /** Reads the CSV report of JaCoCo: GROUP,PACKAGE,CLASS,…,LINE_MISSED,LINE_COVERED,… */
-  static Coverage coverage(List<String> csv) {
+  /**
+   * @param classes for each class of the module, the lines no execution ran and the lines one ran
+   */
+  static Coverage coverage(Map<String, long[]> classes) {
     List<String> errors = new ArrayList<>();
-    if (csv.isEmpty()) {
-      return new Coverage(0, List.of("The coverage report is empty"));
-    }
-    List<String> header = List.of(csv.get(0).split(","));
-    int pkg = header.indexOf("PACKAGE");
-    int cls = header.indexOf("CLASS");
-    int missed = header.indexOf("LINE_MISSED");
-    int hit = header.indexOf("LINE_COVERED");
-    if (pkg < 0 || cls < 0 || missed < 0 || hit < 0) {
-      return new Coverage(0, List.of("Not a coverage report of JaCoCo: " + csv.get(0)));
-    }
     long lines = 0;
-    for (String line : csv.subList(1, csv.size())) {
-      if (line.isBlank()) {
-        continue;
-      }
-      String[] cells = line.split(",");
-      long missedLines = Long.parseLong(cells[missed]);
-      long hitLines = Long.parseLong(cells[hit]);
-      lines += hitLines;
-      if (missedLines > 0) {
-        errors.add(cells[pkg] + "." + cells[cls] + ": " + missedLines + " line(s) out of " + (missedLines + hitLines)
-            + " are not run by the tests. Every line is covered: what is not run is not watched");
+    for (Map.Entry<String, long[]> type : new TreeMap<>(classes).entrySet()) {
+      long missed = type.getValue()[0];
+      long covered = type.getValue()[1];
+      lines += covered;
+      if (missed > 0) {
+        errors.add(type.getKey() + ": " + missed + " line(s) out of " + (missed + covered)
+            + " are not run under the harness. Every line is run through collect, transform or send: what is not run there is not watched");
       }
     }
     return new Coverage(lines, errors);
   }
 
+  /**
+   * The lines of the module the executions under the harness ran: the harness records what each
+   * of them runs (JaCoCo), apart from what the other tests run.
+   */
   private Coverage readCoverage() throws MojoExecutionException {
-    if (!coverage.isFile()) {
-      return new Coverage(0, List.of("No coverage report (" + coverage + "): the tests did not run under JaCoCo, or there is no test"));
-    }
+    File classes = new File(project.getBuild().getOutputDirectory());
+    ExecFileLoader recorded = new ExecFileLoader();
+    int files = 0;
     try {
-      return coverage(Files.readAllLines(coverage.toPath(), StandardCharsets.UTF_8));
+      if (reports.isDirectory()) {
+        try (Stream<Path> found = Files.list(reports.toPath())) {
+          for (Path file : found.filter(f -> f.toString().endsWith(".exec")).sorted().toList()) {
+            recorded.load(file.toFile());
+            files++;
+          }
+        }
+      }
+      if (files == 0) {
+        return new Coverage(0, List.of("No line recorded under the harness: the tests did not run under JaCoCo (the argLine of datahub-studio-worker-parent), or there is no test"));
+      }
+      CoverageBuilder builder = new CoverageBuilder();
+      new Analyzer(recorded.getExecutionDataStore(), builder).analyzeAll(classes);
+      Map<String, long[]> lines = new TreeMap<>();
+      for (IClassCoverage type : builder.getClasses()) {
+        String name = type.getName().replace('/', '.');
+        Set<String> skipped = legacyMethods.getOrDefault(name, Set.of());
+        long missed = 0;
+        long covered = 0;
+        for (IMethodCoverage method : type.getMethods()) {
+          if (skipped.contains(method.getName() + method.getDesc())) {
+            continue;
+          }
+          missed += method.getLineCounter().getMissedCount();
+          covered += method.getLineCounter().getCoveredCount();
+        }
+        if (missed + covered > 0) {
+          lines.put(name, new long[] {missed, covered});
+        }
+      }
+      return coverage(lines);
     } catch (IOException e) {
-      throw new MojoExecutionException("Cannot read " + coverage, e);
+      throw new MojoExecutionException("Cannot read what the harness recorded in " + reports, e);
     }
   }
 
@@ -243,6 +272,7 @@ public class AuditExecutionMojo extends AbstractMojo {
             boolean concrete = !candidate.isInterface() && !java.lang.reflect.Modifier.isAbstract(candidate.getModifiers());
             if (concrete && types.stream().anyMatch(t -> t.isAssignableFrom(candidate))) {
               workers.add(name);
+              legacyMethods.put(name, legacyMethods(candidate, types));
             }
           } catch (ClassNotFoundException | LinkageError e) {
             getLog().debug("Not loaded, not a worker: " + name + " (" + e + ")");
@@ -253,6 +283,40 @@ public class AuditExecutionMojo extends AbstractMojo {
       throw new MojoExecutionException("Cannot read the classes of the worker in " + classes, e);
     }
     return workers;
+  }
+
+  /**
+   * The deprecated methods of the SDK a worker declares besides the bin-based one of the same
+   * name: empty for a directory-based worker, whose deprecated method is the one that runs.
+   */
+  private static Set<String> legacyMethods(Class<?> worker, List<Class<?>> types) {
+    Set<String> deprecated = new HashSet<>();
+    Set<String> names = new HashSet<>();
+    for (Class<?> type : types) {
+      if (!type.isAssignableFrom(worker)) {
+        continue;
+      }
+      for (java.lang.reflect.Method method : type.getMethods()) {
+        if (method.isAnnotationPresent(Deprecated.class)) {
+          deprecated.add(method.getName() + java.lang.invoke.MethodType.methodType(method.getReturnType(), method.getParameterTypes()).toMethodDescriptorString());
+          names.add(method.getName());
+        }
+      }
+    }
+    boolean binBased = false;
+    Set<String> declared = new HashSet<>();
+    for (java.lang.reflect.Method method : worker.getDeclaredMethods()) {
+      if (method.isSynthetic() || method.isBridge()) {
+        continue;
+      }
+      String signature = method.getName() + java.lang.invoke.MethodType.methodType(method.getReturnType(), method.getParameterTypes()).toMethodDescriptorString();
+      if (deprecated.contains(signature)) {
+        declared.add(signature);
+      } else if (names.contains(method.getName())) {
+        binBased = true;
+      }
+    }
+    return binBased ? declared : Set.of();
   }
 
   private void writeAttestation(Map<String, Integer> executions, long lines) throws MojoExecutionException {

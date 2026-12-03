@@ -74,6 +74,9 @@ public final class WorkerHarness implements AutoCloseable {
             Path target = Path.of("target");
             Path parent = Files.isDirectory(target) ? Files.createDirectories(target.resolve("xdh-worker-harness")) : null;
             Path root = parent == null ? Files.createTempDirectory("xdh-worker-harness") : Files.createTempDirectory(parent, "run");
+            // The lines run from here to the end of each call are the ones of the harness: the
+            // worker is created after the harness, so that its constructor counts
+            HarnessCoverage.begin();
             return new WorkerHarness(root.toAbsolutePath());
         } catch (IOException e) {
             throw new UncheckedIOException(e);
@@ -233,6 +236,8 @@ public final class WorkerHarness implements AutoCloseable {
         try {
             outcome = new ExecutionAudit(List.of(input), List.of(out, temp), execution).run(body);
         } finally {
+            HarnessCoverage.end();
+            HarnessCoverage.begin();
             Runtime.getRuntime().removeShutdownHook(exit);
         }
         // As the platform does: the temporary directory does not outlive the call

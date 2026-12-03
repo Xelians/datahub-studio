@@ -1,7 +1,6 @@
 package test.executed;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
-import static org.junit.jupiter.api.Assertions.assertThrows;
 
 import fr.xelians.xdh.studio.test.WorkerHarness;
 import java.util.List;
@@ -21,9 +20,4 @@ class UpperCaseTransformerTest {
 		}
 	}
 
-	@Test
-	@SuppressWarnings("removal")
-	void theDirectoryBasedMethodIsNotSupported() {
-		assertThrows(UnsupportedOperationException.class, () -> new UpperCaseTransformer().transform(List.of(), null, null, null));
-	}
 }

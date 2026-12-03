@@ -35,6 +35,12 @@
             <artifactId>datahub-studio</artifactId>
             <version>${project.version}</version>
         </dependency>
+        <!-- Reads what the harness recorded of the lines each execution ran -->
+        <dependency>
+            <groupId>org.jacoco</groupId>
+            <artifactId>org.jacoco.core</artifactId>
+            <version>0.8.14</version>
+        </dependency>
         <dependency>
             <groupId>org.apache.maven</groupId>
             <artifactId>maven-plugin-api</artifactId>

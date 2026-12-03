@@ -76,15 +76,13 @@ class AuditExecutionMojoTest {
   }
 
   @Test
-  void everyLineIsCovered() {
-    String header = "GROUP,PACKAGE,CLASS,INSTRUCTION_MISSED,INSTRUCTION_COVERED,BRANCH_MISSED,BRANCH_COVERED,LINE_MISSED,LINE_COVERED,COMPLEXITY_MISSED,COMPLEXITY_COVERED,METHOD_MISSED,METHOD_COVERED";
-
-    Coverage full = AuditExecutionMojo.coverage(List.of(header, "w,a,Collect,0,40,1,3,0,12,1,3,0,2", "w,a,Send,0,10,0,0,0,4,0,1,0,1"));
-    Coverage partial = AuditExecutionMojo.coverage(List.of(header, "w,a,Collect,0,40,0,4,0,12,0,4,0,2", "w,a,Send,6,4,0,0,3,1,1,0,1,0"));
+  void everyLineIsRunUnderTheHarness() {
+    Coverage full = AuditExecutionMojo.coverage(Map.of("a.Collect", new long[] {0, 12}, "a.Send", new long[] {0, 4}));
+    Coverage partial = AuditExecutionMojo.coverage(Map.of("a.Collect", new long[] {0, 12}, "a.Send", new long[] {3, 1}));
 
     assertEquals(new Coverage(16, List.of()), full);
     assertEquals(13, partial.lines());
     assertEquals(1, partial.errors().size());
-    assertTrue(partial.errors().get(0).startsWith("a.Send: 3 line(s) out of 4 are not run by the tests"), partial.errors().get(0));
+    assertTrue(partial.errors().get(0).startsWith("a.Send: 3 line(s) out of 4 are not run under the harness"), partial.errors().get(0));
   }
 }

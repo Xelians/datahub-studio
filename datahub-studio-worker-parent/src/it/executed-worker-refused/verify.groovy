@@ -6,6 +6,8 @@ assert log.contains('pom.xml')
 assert log.contains('test.executed.UpperCaseTransformer was never executed under the harness')
 // and the lines nobody watched
 assert log.contains('test.executed.UpperCaseTransformer: ')
-assert log.contains('are not run by the tests')
+assert log.contains('are not run under the harness')
 assert log.contains('executed-worker-refused does not pass the audit of its executions')
 assert !new File(basedir, 'target/attestation.json').exists()
+// its constructor is run by a test, but outside the harness: it does not count
+assert log.contains('test.executed.UpperCaseTransformer: 10 line(s) out of 10 are not run under the harness')
