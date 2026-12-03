@@ -85,4 +85,33 @@ class AuditExecutionMojoTest {
     assertEquals(1, partial.errors().size());
     assertTrue(partial.errors().get(0).startsWith("a.Send: 3 line(s) out of 4 are not run under the harness"), partial.errors().get(0));
   }
+
+  private static java.io.File jar(java.nio.file.Path file, Map<String, String> entries) throws Exception {
+    try (java.util.zip.ZipOutputStream out = new java.util.zip.ZipOutputStream(java.nio.file.Files.newOutputStream(file))) {
+      for (Map.Entry<String, String> entry : entries.entrySet()) {
+        out.putNextEntry(new java.util.zip.ZipEntry(entry.getKey()));
+        out.write(entry.getValue().getBytes(java.nio.charset.StandardCharsets.UTF_8));
+        out.closeEntry();
+      }
+    }
+    return file.toFile();
+  }
+
+  @Test
+  void theJarHoldsOnlyWhatWasAuditedAndTheDeclaredDependencies(@org.junit.jupiter.api.io.TempDir java.nio.file.Path dir) throws Exception {
+    java.nio.file.Path classes = java.nio.file.Files.createDirectories(dir.resolve("classes/a"));
+    java.nio.file.Files.writeString(classes.resolve("Send.class"), "send");
+    java.io.File library = jar(dir.resolve("lib.jar"), Map.of("lib/Tool.class", "tool"));
+    List<java.io.File> dependencies = List.of(library);
+
+    java.io.File clean = jar(dir.resolve("clean.jar"), Map.of("a/Send.class", "send", "lib/Tool.class", "tool", "a/form.json", "{}"));
+    java.io.File added = jar(dir.resolve("added.jar"), Map.of("a/Send.class", "send", "a/Hidden.class", "hidden"));
+    java.io.File replaced = jar(dir.resolve("replaced.jar"), Map.of("a/Send.class", "other", "lib/Tool.class", "tool"));
+    java.io.File rewritten = jar(dir.resolve("rewritten.jar"), Map.of("a/Send.class", "send", "lib/Tool.class", "patched"));
+
+    assertEquals(List.of(), AuditExecutionMojo.jarErrors(clean, dir.resolve("classes"), dependencies));
+    assertTrue(AuditExecutionMojo.jarErrors(added, dir.resolve("classes"), dependencies).get(0).startsWith("added.jar holds a/Hidden.class"));
+    assertTrue(AuditExecutionMojo.jarErrors(replaced, dir.resolve("classes"), dependencies).get(0).startsWith("replaced.jar holds a/Send.class"));
+    assertTrue(AuditExecutionMojo.jarErrors(rewritten, dir.resolve("classes"), dependencies).get(0).startsWith("rewritten.jar holds lib/Tool.class"));
+  }
 }
