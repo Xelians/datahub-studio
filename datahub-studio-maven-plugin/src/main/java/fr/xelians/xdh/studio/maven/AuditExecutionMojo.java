@@ -1,0 +1,316 @@
+package fr.xelians.xdh.studio.maven;
+
+import java.io.File;
+import java.io.IOException;
+import java.io.InputStream;
+import java.io.Reader;
+import java.net.URL;
+import java.net.URLClassLoader;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
+import java.time.Instant;
+import java.time.temporal.ChronoUnit;
+import java.util.ArrayList;
+import java.util.HexFormat;
+import java.util.List;
+import java.util.Map;
+import java.util.Properties;
+import java.util.TreeMap;
+import java.util.stream.Stream;
+import org.apache.maven.plugin.AbstractMojo;
+import org.apache.maven.plugin.MojoExecutionException;
+import org.apache.maven.plugin.MojoFailureException;
+import org.apache.maven.plugin.descriptor.PluginDescriptor;
+import org.apache.maven.plugins.annotations.LifecyclePhase;
+import org.apache.maven.plugins.annotations.Mojo;
+import org.apache.maven.plugins.annotations.Parameter;
+import org.apache.maven.plugins.annotations.ResolutionScope;
+import org.apache.maven.project.MavenProject;
+
+/**
+ * Audit of a worker by what it does: its tests ran it under the harness of
+ * datahub-studio-worker-test, which watched each execution. The goal reads what the harness
+ * reported and the coverage of the tests, and passes the worker when:
+ *
+ * <ul>
+ *   <li>every collector, transformer and sender of the module was executed at least once;
+ *   <li>no execution read or wrote outside its bins and its temporary directory, started a
+ *       process or left a thread running;
+ *   <li>the tests cover every line of the module: what was not run was not watched.
+ * </ul>
+ *
+ * <p>No list of methods nor of libraries: what counts is what happened, whatever the code that
+ * did it. With {@code xdh.audit.attestation}, a worker that passes gets an attestation of the jar
+ * this build made, for the signing CI to sign and publish next to it.
+ */
+@Mojo(
+    name = "audit-execution",
+    defaultPhase = LifecyclePhase.VERIFY,
+    requiresDependencyResolution = ResolutionScope.COMPILE,
+    threadSafe = true)
+public class AuditExecutionMojo extends AbstractMojo {
+
+  private static final List<String> WORKER_TYPES =
+      List.of(
+          "fr.xelians.xdh.studio.collector.Collector",
+          "fr.xelians.xdh.studio.transformer.Transformer",
+          "fr.xelians.xdh.studio.sender.Sender");
+
+  @Parameter(defaultValue = "${project}", readonly = true, required = true)
+  private MavenProject project;
+
+  @Parameter(defaultValue = "${plugin}", readonly = true)
+  private PluginDescriptor plugin;
+
+  /** Where the harness wrote one report per execution. */
+  @Parameter(defaultValue = "${project.build.directory}/xdh-execution-audit", required = true)
+  private File reports;
+
+  /** The coverage of the tests, as JaCoCo reports it. */
+  @Parameter(defaultValue = "${project.build.directory}/site/jacoco/jacoco.csv", required = true)
+  private File coverage;
+
+  /** Where to write the attestation of a worker that passes; nothing is written otherwise. */
+  @Parameter(property = "xdh.audit.attestation")
+  private File attestation;
+
+  /** Skips the audit, like the rest: for local trials only, never in CI. */
+  @Parameter(property = "xdh.audit.skip", defaultValue = "false")
+  private boolean skip;
+
+  @Override
+  public void execute() throws MojoExecutionException, MojoFailureException {
+    if (skip) {
+      getLog().info("Audit of the executions skipped (xdh.audit.skip)");
+      return;
+    }
+    if ("pom".equals(project.getPackaging())) {
+      return;
+    }
+    List<String> workers = workers();
+    Map<String, Integer> executions = new TreeMap<>();
+    workers.forEach(w -> executions.put(w, 0));
+    List<String> errors = new ArrayList<>(executionErrors(workers, readReports(), executions));
+    Coverage covered = readCoverage();
+    errors.addAll(covered.errors());
+
+    executions.forEach((worker, count) -> getLog().info("Executed " + count + " time(s) under the harness: " + worker));
+    if (!errors.isEmpty()) {
+      String summary = project.getArtifactId() + " does not pass the audit of its executions: " + errors.size() + " point(s), see the lines above";
+      errors.forEach(e -> getLog().error(e));
+      throw new MojoFailureException(summary);
+    }
+    getLog().info(project.getArtifactId() + " passes the audit of its executions: " + workers.size() + " worker(s), " + covered.lines() + " lines covered");
+    if (attestation != null) {
+      writeAttestation(executions, covered.lines());
+    }
+  }
+
+  /** What the reports of the harness say against the worker; counts the executions of each worker. */
+  static List<String> executionErrors(List<String> workers, List<Properties> reports, Map<String, Integer> executions) {
+    List<String> errors = new ArrayList<>();
+    if (workers.isEmpty()) {
+      errors.add("No collector, transformer nor sender in this module: not a worker");
+    }
+    for (Properties report : reports) {
+      String worker = report.getProperty("worker", "");
+      // An execution of something else than a worker of this module (a test double) says nothing of it
+      if (!workers.contains(worker)) {
+        continue;
+      }
+      // Run without the settings datahub-studio-worker-parent gives to the tests: watched in part only
+      if (!Boolean.parseBoolean(report.getProperty("complete"))) {
+        String error = worker + " (" + report.getProperty("kind") + "): executed without the audited file system or with another java.io.tmpdir"
+            + " (the argLine of Surefire and Failsafe must keep the one of datahub-studio-worker-parent): the execution does not count";
+        if (!errors.contains(error)) {
+          errors.add(error);
+        }
+        continue;
+      }
+      executions.merge(worker, 1, Integer::sum);
+      int violations = Integer.parseInt(report.getProperty("violations", "0"));
+      for (int i = 1; i <= violations; i++) {
+        String error = worker + " (" + report.getProperty("kind") + "): " + report.getProperty("violation." + i);
+        if (!errors.contains(error)) {
+          errors.add(error);
+        }
+      }
+    }
+    for (String worker : workers) {
+      if (executions.getOrDefault(worker, 0) == 0) {
+        errors.add(worker + " was never executed under the harness (WorkerHarness of datahub-studio-worker-test): nothing says what it does");
+      }
+    }
+    return errors;
+  }
+
+  /** The lines covered, and one error per class that has lines the tests did not run. */
+  record Coverage(long lines, List<String> errors) {}
+
+  /** Reads the CSV report of JaCoCo: GROUP,PACKAGE,CLASS,…,LINE_MISSED,LINE_COVERED,… */
+  static Coverage coverage(List<String> csv) {
+    List<String> errors = new ArrayList<>();
+    if (csv.isEmpty()) {
+      return new Coverage(0, List.of("The coverage report is empty"));
+    }
+    List<String> header = List.of(csv.get(0).split(","));
+    int pkg = header.indexOf("PACKAGE");
+    int cls = header.indexOf("CLASS");
+    int missed = header.indexOf("LINE_MISSED");
+    int hit = header.indexOf("LINE_COVERED");
+    if (pkg < 0 || cls < 0 || missed < 0 || hit < 0) {
+      return new Coverage(0, List.of("Not a coverage report of JaCoCo: " + csv.get(0)));
+    }
+    long lines = 0;
+    for (String line : csv.subList(1, csv.size())) {
+      if (line.isBlank()) {
+        continue;
+      }
+      String[] cells = line.split(",");
+      long missedLines = Long.parseLong(cells[missed]);
+      long hitLines = Long.parseLong(cells[hit]);
+      lines += hitLines;
+      if (missedLines > 0) {
+        errors.add(cells[pkg] + "." + cells[cls] + ": " + missedLines + " line(s) out of " + (missedLines + hitLines)
+            + " are not run by the tests. Every line is covered: what is not run is not watched");
+      }
+    }
+    return new Coverage(lines, errors);
+  }
+
+  private Coverage readCoverage() throws MojoExecutionException {
+    if (!coverage.isFile()) {
+      return new Coverage(0, List.of("No coverage report (" + coverage + "): the tests did not run under JaCoCo, or there is no test"));
+    }
+    try {
+      return coverage(Files.readAllLines(coverage.toPath(), StandardCharsets.UTF_8));
+    } catch (IOException e) {
+      throw new MojoExecutionException("Cannot read " + coverage, e);
+    }
+  }
+
+  private List<Properties> readReports() throws MojoExecutionException {
+    List<Properties> read = new ArrayList<>();
+    if (!reports.isDirectory()) {
+      return read;
+    }
+    try (Stream<Path> files = Files.list(reports.toPath())) {
+      for (Path file : files.filter(f -> f.toString().endsWith(".properties")).sorted().toList()) {
+        Properties properties = new Properties();
+        try (Reader in = Files.newBufferedReader(file, StandardCharsets.UTF_8)) {
+          properties.load(in);
+        }
+        read.add(properties);
+      }
+    } catch (IOException e) {
+      throw new MojoExecutionException("Cannot read the reports of the harness in " + reports, e);
+    }
+    return read;
+  }
+
+  /** The concrete collectors, transformers and senders among the classes of the module. */
+  private List<String> workers() throws MojoExecutionException {
+    Path classes = Path.of(project.getBuild().getOutputDirectory());
+    if (!Files.isDirectory(classes)) {
+      return List.of();
+    }
+    List<String> workers = new ArrayList<>();
+    try {
+      List<URL> urls = new ArrayList<>();
+      for (String element : project.getCompileClasspathElements()) {
+        urls.add(new File(element).toURI().toURL());
+      }
+      try (URLClassLoader loader = new URLClassLoader(urls.toArray(URL[]::new), ClassLoader.getPlatformClassLoader());
+          Stream<Path> files = Files.walk(classes)) {
+        List<Class<?>> types = new ArrayList<>();
+        for (String type : WORKER_TYPES) {
+          try {
+            types.add(Class.forName(type, false, loader));
+          } catch (ClassNotFoundException e) {
+            // an SDK without this kind of worker
+          }
+        }
+        for (Path file : files.filter(f -> f.toString().endsWith(".class")).sorted().toList()) {
+          String name = classes.relativize(file).toString().replace(File.separatorChar, '.').replaceAll("\\.class$", "");
+          if (name.equals("module-info") || name.endsWith("package-info")) {
+            continue;
+          }
+          try {
+            Class<?> candidate = Class.forName(name, false, loader);
+            boolean concrete = !candidate.isInterface() && !java.lang.reflect.Modifier.isAbstract(candidate.getModifiers());
+            if (concrete && types.stream().anyMatch(t -> t.isAssignableFrom(candidate))) {
+              workers.add(name);
+            }
+          } catch (ClassNotFoundException | LinkageError e) {
+            getLog().debug("Not loaded, not a worker: " + name + " (" + e + ")");
+          }
+        }
+      }
+    } catch (Exception e) {
+      throw new MojoExecutionException("Cannot read the classes of the worker in " + classes, e);
+    }
+    return workers;
+  }
+
+  private void writeAttestation(Map<String, Integer> executions, long lines) throws MojoExecutionException {
+    File jar = project.getArtifact().getFile();
+    if (jar == null || !jar.isFile()) {
+      throw new MojoExecutionException("No jar to attest: run the goal after the package phase (mvn verify)");
+    }
+    String auditor = plugin == null ? "unknown" : plugin.getGroupId() + ":" + plugin.getArtifactId() + ":" + plugin.getVersion();
+    StringBuilder workers = new StringBuilder();
+    executions.forEach(
+        (worker, count) ->
+            workers.append(workers.length() == 0 ? "" : ",").append("\n    { \"class\": \"").append(json(worker)).append("\", \"executions\": ").append(count).append(" }"));
+    String json =
+        "{\n"
+            + "  \"artifact\": \"" + json(project.getGroupId() + ":" + project.getArtifactId() + ":" + project.getVersion()) + "\",\n"
+            + "  \"file\": \"" + json(jar.getName()) + "\",\n"
+            + "  \"sha256\": \"" + sha256(jar) + "\",\n"
+            + "  \"auditor\": \"" + json(auditor) + "\",\n"
+            + "  \"workers\": [" + workers + "\n  ],\n"
+            + "  \"linesCovered\": " + lines + ",\n"
+            + "  \"coverage\": \"100%\",\n"
+            + "  \"auditedAt\": \"" + Instant.now().truncatedTo(ChronoUnit.SECONDS) + "\"\n"
+            + "}\n";
+    try {
+      if (attestation.getAbsoluteFile().getParentFile() != null) {
+        Files.createDirectories(attestation.getAbsoluteFile().getParentFile().toPath());
+      }
+      Files.writeString(attestation.toPath(), json);
+    } catch (IOException e) {
+      throw new MojoExecutionException("Cannot write the attestation to " + attestation, e);
+    }
+    getLog().info("Attestation of " + jar.getName() + " written to " + attestation);
+  }
+
+  static String json(String value) {
+    StringBuilder escaped = new StringBuilder();
+    for (char c : value.toCharArray()) {
+      if (c == '"' || c == '\\') {
+        escaped.append('\\').append(c);
+      } else if (c < 0x20) {
+        escaped.append(String.format("\\u%04x", (int) c));
+      } else {
+        escaped.append(c);
+      }
+    }
+    return escaped.toString();
+  }
+
+  private static String sha256(File file) throws MojoExecutionException {
+    try (InputStream in = Files.newInputStream(file.toPath())) {
+      MessageDigest digest = MessageDigest.getInstance("SHA-256");
+      byte[] buffer = new byte[1 << 16];
+      for (int n; (n = in.read(buffer)) > 0; ) {
+        digest.update(buffer, 0, n);
+      }
+      return HexFormat.of().formatHex(digest.digest());
+    } catch (IOException | NoSuchAlgorithmException e) {
+      throw new MojoExecutionException("Cannot hash " + file, e);
+    }
+  }
+}

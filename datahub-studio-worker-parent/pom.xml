@@ -4,15 +4,12 @@
   the audit:
     - Enforcer: the SDK in provided scope and in the supported range, no dependency that ships
       Spring, Logback or an AWS SDK;
-    - forbiddenapis: the APIs the code of a worker must not call, from two files of the SDK jar
-      (fr/xelians/xdh/studio/audit/): platform-forbidden-apis.txt (JVM exit, processes, threads and pools,
-      temporary files outside tempDir(), environment variables) and worker-forbidden-apis.txt
-      (logging outside XDHProcessLogger, paths built from strings, system properties, the entry
-      points through which a trusted library reads the environment);
-    - datahub-studio-maven-plugin: platform-forbidden-apis.txt only, checked on the jars the worker
-      ships, except the trusted libraries of audit/trusted-libraries.properties (read from the
-      datahub-studio repository, at xdh.audit.rules.ref);
-    - Surefire and Failsafe, for the conformance kit (fr.xelians:datahub-studio-worker-test).
+    - forbiddenapis: the code of a worker logs only through XDHProcessLogger and does not read
+      the environment of the platform
+      (fr/xelians/xdh/studio/audit/worker-forbidden-apis.txt in the SDK jar);
+    - datahub-studio-maven-plugin (audit-execution): every worker run by its tests under the
+      harness of fr.xelians:datahub-studio-worker-test, no rule broken at run time whatever the
+      code that runs (the worker or a library it ships), every line covered.
 
   It does not inherit datahub-studio-parent on purpose: a worker must not inherit the Central
   publication nor its repositories.
@@ -62,19 +59,8 @@
 
         <!-- Set to true to run the build without the audit, never in CI -->
         <xdh.audit.skip>false</xdh.audit.skip>
-        <!--
-          The trusted libraries (see "Dependencies of a worker" in the README): main by default, so
-          that a developer sees what the signing CI applies. The signing CI pins a commit
-          (-Dxdh.audit.rules.ref=<sha>). A local path replaces the whole list: for a build
-          without access to GitHub, never to trust a library.
-        -->
-        <!--
-          What a dependency that breaks a rule does to the build: warn (lists it, the build goes
-          on), fail or skip. The rules on the code of the worker always fail the build.
-        -->
-        <xdh.audit.dependencies>warn</xdh.audit.dependencies>
-        <xdh.audit.rules.ref>main</xdh.audit.rules.ref>
-        <xdh.audit.trusted-libraries>https://raw.githubusercontent.com/Xelians/datahub-studio/${xdh.audit.rules.ref}/audit/trusted-libraries.properties</xdh.audit.trusted-libraries>
+        <!-- Completed by JaCoCo; empty when its agent is skipped -->
+        <argLine/>
 
         <maven.compiler.plugin.version>3.14.1</maven.compiler.plugin.version>
         <maven.jar.plugin.version>3.4.2</maven.jar.plugin.version>
@@ -83,6 +69,7 @@
         <maven.enforcer.plugin.version>3.7.0</maven.enforcer.plugin.version>
         <forbiddenapis.version>3.11</forbiddenapis.version>
         <maven.invoker.plugin.version>3.10.1</maven.invoker.plugin.version>
+        <jacoco.version>0.8.14</jacoco.version>
 
         <!-- Publication of this POM on Maven Central (release profile) -->
         <gpg.plugin.version>3.0.1</gpg.plugin.version>
@@ -98,8 +85,27 @@
                 <!-- The platform provides the SDK: never shipped in the worker jar -->
                 <scope>provided</scope>
             </dependency>
+            <!-- The harness the tests of a worker run it under (WorkerHarness) -->
+            <dependency>
+                <groupId>fr.xelians</groupId>
+                <artifactId>datahub-studio-worker-test</artifactId>
+                <version>${datahub-studio.version}</version>
+                <scope>test</scope>
+            </dependency>
         </dependencies>
     </dependencyManagement>
+
+    <dependencies>
+        <!--
+          Every worker gets the harness: its tests run with the audited file system, a class of
+          this artifact (see the argLine of Surefire and Failsafe).
+        -->
+        <dependency>
+            <groupId>fr.xelians</groupId>
+            <artifactId>datahub-studio-worker-test</artifactId>
+            <scope>test</scope>
+        </dependency>
+    </dependencies>
 
     <build>
         <pluginManagement>
@@ -118,11 +124,27 @@
                     <groupId>org.apache.maven.plugins</groupId>
                     <artifactId>maven-surefire-plugin</artifactId>
                     <version>${maven.surefire.plugin.version}</version>
+                    <configuration>
+                        <!--
+                          The audit of the executions: the file system of the JVM is the audited
+                          one, and its temporary directory is one of the build, that nothing else
+                          writes to. An execution run without them does not count.
+                        -->
+                        <argLine>@{argLine} -Djava.nio.file.spi.DefaultFileSystemProvider=fr.xelians.xdh.studio.test.AuditFileSystemProvider -Djava.io.tmpdir=${project.build.directory}/xdh-system-tmp</argLine>
+                    </configuration>
                 </plugin>
                 <plugin>
                     <groupId>org.apache.maven.plugins</groupId>
                     <artifactId>maven-failsafe-plugin</artifactId>
                     <version>${maven.failsafe.plugin.version}</version>
+                    <configuration>
+                        <!--
+                          The audit of the executions: the file system of the JVM is the audited
+                          one, and its temporary directory is one of the build, that nothing else
+                          writes to. An execution run without them does not count.
+                        -->
+                        <argLine>@{argLine} -Djava.nio.file.spi.DefaultFileSystemProvider=fr.xelians.xdh.studio.test.AuditFileSystemProvider -Djava.io.tmpdir=${project.build.directory}/xdh-system-tmp</argLine>
+                    </configuration>
                 </plugin>
             </plugins>
         </pluginManagement>
@@ -212,13 +234,6 @@
                                     <artifactId>datahub-studio</artifactId>
                                     <version>${datahub-studio.version}</version>
                                     <type>jar</type>
-                                    <path>fr/xelians/xdh/studio/audit/platform-forbidden-apis.txt</path>
-                                </signaturesArtifact>
-                                <signaturesArtifact>
-                                    <groupId>fr.xelians</groupId>
-                                    <artifactId>datahub-studio</artifactId>
-                                    <version>${datahub-studio.version}</version>
-                                    <type>jar</type>
                                     <path>fr/xelians/xdh/studio/audit/worker-forbidden-apis.txt</path>
                                 </signaturesArtifact>
                             </signaturesArtifacts>
@@ -231,11 +246,37 @@
                 <artifactId>datahub-studio-maven-plugin</artifactId>
                 <version>${datahub-studio.version}</version>
                 <executions>
+                    <!-- What the tests showed of the worker, once they all ran and the jar is made -->
                     <execution>
-                        <id>xdh-worker-dependencies-audit</id>
-                        <phase>process-classes</phase>
+                        <id>xdh-worker-execution-audit</id>
+                        <phase>verify</phase>
                         <goals>
-                            <goal>audit-dependencies</goal>
+                            <goal>audit-execution</goal>
+                        </goals>
+                    </execution>
+                </executions>
+            </plugin>
+            <!--
+              Coverage of the tests, unit and integration: the audit of the executions asks for
+              every line. A worker that sets the argLine of Surefire or Failsafe keeps @{argLine}
+              in it.
+            -->
+            <plugin>
+                <groupId>org.jacoco</groupId>
+                <artifactId>jacoco-maven-plugin</artifactId>
+                <version>${jacoco.version}</version>
+                <executions>
+                    <execution>
+                        <id>xdh-worker-coverage-agent</id>
+                        <goals>
+                            <goal>prepare-agent</goal>
+                        </goals>
+                    </execution>
+                    <execution>
+                        <id>xdh-worker-coverage-report</id>
+                        <phase>post-integration-test</phase>
+                        <goals>
+                            <goal>report</goal>
                         </goals>
                     </execution>
                 </executions>
@@ -261,6 +302,7 @@
                     <extraArtifacts>
                         <extraArtifact>fr.xelians:datahub-studio:${datahub-studio.version}:jar</extraArtifact>
                         <extraArtifact>fr.xelians:datahub-studio-maven-plugin:${datahub-studio.version}:jar</extraArtifact>
+                        <extraArtifact>fr.xelians:datahub-studio-worker-test:${datahub-studio.version}:jar</extraArtifact>
                     </extraArtifacts>
                     <showErrors>true</showErrors>
                 </configuration>

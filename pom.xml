@@ -69,6 +69,7 @@
     <modules>
         <module>datahub-studio</module>
         <module>datahub-studio-maven-plugin</module>
+        <module>datahub-studio-worker-test</module>
         <module>datahub-studio-worker-parent</module>
     </modules>
 

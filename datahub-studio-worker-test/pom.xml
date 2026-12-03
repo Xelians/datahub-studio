@@ -1,0 +1,47 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  Test kit of a worker: the harness that runs a collector, a transformer or a sender as the
+  platform does (bins, tempDir(), context), and watches what the execution does to the machine.
+  A test dependency of the worker; the audit of a worker reads the reports the harness writes.
+-->
+<project xmlns="http://maven.apache.org/POM/4.0.0"
+         xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+         xsi:schemaLocation="http://maven.apache.org/POM/4.0.0 http://maven.apache.org/xsd/maven-4.0.0.xsd">
+    <modelVersion>4.0.0</modelVersion>
+    <parent>
+        <groupId>fr.xelians</groupId>
+        <artifactId>datahub-studio-parent</artifactId>
+        <version>4.3.0</version>
+    </parent>
+    <artifactId>datahub-studio-worker-test</artifactId>
+    <name>datahub-studio-worker-test</name>
+    <description>Test kit of a Xelians DataHub worker: runs it as the platform does and audits what the execution does</description>
+
+    <dependencies>
+        <dependency>
+            <groupId>fr.xelians</groupId>
+            <artifactId>datahub-studio</artifactId>
+            <version>${project.version}</version>
+        </dependency>
+        <dependency>
+            <groupId>org.junit.jupiter</groupId>
+            <artifactId>junit-jupiter</artifactId>
+            <version>${jupiter.version}</version>
+            <scope>test</scope>
+        </dependency>
+    </dependencies>
+
+    <build>
+        <plugins>
+            <plugin>
+                <groupId>org.apache.maven.plugins</groupId>
+                <artifactId>maven-surefire-plugin</artifactId>
+                <version>3.5.2</version>
+                <!-- As datahub-studio-worker-parent runs the tests of a worker -->
+                <configuration>
+                    <argLine>-Djava.nio.file.spi.DefaultFileSystemProvider=fr.xelians.xdh.studio.test.AuditFileSystemProvider -Djava.io.tmpdir=${project.build.directory}/xdh-system-tmp</argLine>
+                </configuration>
+            </plugin>
+        </plugins>
+    </build>
+</project>

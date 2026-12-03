@@ -2,7 +2,6 @@ package fr.xelians.xdh.studio.sender;
 
 import fr.xelians.xdh.studio.ChannelMetricsRepository;
 import fr.xelians.xdh.studio.ChannelStore;
-import fr.xelians.xdh.studio.ResourceHandler;
 import fr.xelians.xdh.studio.WorkerContext;
 import fr.xelians.xdh.studio.logging.XDHProcessLogger;
 import fr.xelians.xdh.studio.storage.InputBin;
@@ -33,7 +32,7 @@ import java.nio.file.Path;
  * <p>New senders implement {@link #send(InputBin, OutputBin, WorkerContext)}. The
  * directory-based methods are deprecated and still work unchanged.</p>
  */
-public interface Sender extends ResourceHandler {
+public interface Sender {
 
 	/**
 	 * Executes the send operation.

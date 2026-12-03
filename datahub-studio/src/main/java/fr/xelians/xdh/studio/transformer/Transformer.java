@@ -2,7 +2,6 @@ package fr.xelians.xdh.studio.transformer;
 
 import fr.xelians.xdh.studio.ChannelMetricsRepository;
 import fr.xelians.xdh.studio.ChannelStore;
-import fr.xelians.xdh.studio.ResourceHandler;
 import fr.xelians.xdh.studio.StepResult;
 import fr.xelians.xdh.studio.WorkerContext;
 import fr.xelians.xdh.studio.logging.XDHProcessLogger;
@@ -30,7 +29,7 @@ import java.util.List;
  * <p>New transformers implement {@link #transform(InputBin, OutputBin, WorkerContext)}. The
  * directory-based methods are deprecated and still work unchanged.</p>
  */
-public interface Transformer extends ResourceHandler {
+public interface Transformer {
 
 	/**
 	 * Executes the transform operation.
