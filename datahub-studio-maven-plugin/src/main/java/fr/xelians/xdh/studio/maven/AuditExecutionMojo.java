@@ -30,6 +30,7 @@ import java.util.TreeMap;
 import java.util.stream.Stream;
 import java.util.zip.ZipEntry;
 import java.util.zip.ZipFile;
+import org.apache.maven.execution.MavenSession;
 import org.apache.maven.plugin.AbstractMojo;
 import org.apache.maven.plugin.MojoExecutionException;
 import org.apache.maven.plugin.MojoFailureException;
@@ -75,6 +76,9 @@ public class AuditExecutionMojo extends AbstractMojo {
   @Parameter(defaultValue = "${plugin}", readonly = true)
   private PluginDescriptor plugin;
 
+  @Parameter(defaultValue = "${session}", readonly = true)
+  private MavenSession session;
+
   /** Where the harness wrote one report per execution. */
   @Parameter(defaultValue = "${project.build.directory}/xdh-execution-audit", required = true)
   private File reports;
@@ -86,6 +90,10 @@ public class AuditExecutionMojo extends AbstractMojo {
   /** Where to write the attestation of a worker that passes; nothing is written otherwise. */
   @Parameter(property = "xdh.audit.attestation")
   private File attestation;
+
+  // The jar to audit when the goal is called alone, after the build (xdh.audit.jar on the command
+  // line): the one of the build otherwise
+  private File jar;
 
   /** Skips the audit, like the rest: for local trials only, never in CI. */
   @Parameter(property = "xdh.audit.skip", defaultValue = "false")
@@ -100,6 +108,7 @@ public class AuditExecutionMojo extends AbstractMojo {
     if ("pom".equals(project.getPackaging())) {
       return;
     }
+    commandLine();
     List<String> workers = workers();
     Map<String, Integer> executions = new TreeMap<>();
     workers.forEach(w -> executions.put(w, 0));
@@ -118,6 +127,18 @@ public class AuditExecutionMojo extends AbstractMojo {
     if (attestation != null) {
       writeAttestation(executions, covered.lines());
     }
+  }
+
+  /**
+   * What the command line says wins over the POM. The signing CI runs the tests itself, then calls
+   * this goal by its coordinates: where the reports are, which jar is audited and where the
+   * attestation goes are then its choice, whatever the POM of the worker configures.
+   */
+  private void commandLine() {
+    Properties given = session == null ? new Properties() : session.getUserProperties();
+    reports = given.containsKey("xdh.audit.reports") ? new File(given.getProperty("xdh.audit.reports")) : reports;
+    jar = given.containsKey("xdh.audit.jar") ? new File(given.getProperty("xdh.audit.jar")) : project.getArtifact().getFile();
+    attestation = given.containsKey("xdh.audit.attestation") ? new File(given.getProperty("xdh.audit.attestation")) : attestation;
   }
 
   /** What the reports of the harness say against the worker; counts the executions of each worker. */
@@ -277,9 +298,8 @@ public class AuditExecutionMojo extends AbstractMojo {
   }
 
   private List<String> readJar() throws MojoExecutionException {
-    File jar = project.getArtifact().getFile();
     if (jar == null || !jar.isFile()) {
-      return List.of("No jar to audit: the goal runs after the package phase (mvn verify)");
+      return List.of("No jar to audit: the goal runs after the package phase (mvn verify), or with xdh.audit.jar");
     }
     List<File> dependencies = new ArrayList<>();
     for (org.apache.maven.artifact.Artifact artifact : project.getArtifacts()) {
@@ -406,7 +426,6 @@ public class AuditExecutionMojo extends AbstractMojo {
   }
 
   private void writeAttestation(Map<String, Integer> executions, long lines) throws MojoExecutionException {
-    File jar = project.getArtifact().getFile();
     if (jar == null || !jar.isFile()) {
       throw new MojoExecutionException("No jar to attest: run the goal after the package phase (mvn verify)");
     }
