@@ -1,19 +1,13 @@
-# Forbidden APIs for the code of a Xelians DataHub worker, on top of platform-forbidden-apis.txt.
+# The two rules read in the code of a Xelians DataHub worker: it logs only through
+# XDHProcessLogger, and it does not read the environment of the platform.
 #
 # Checked by the forbiddenapis plugin on the classes of the worker only, configured by
-# fr.xelians:datahub-studio-worker-parent. A worker reads its inputs from an InputBin, publishes
-# through an OutputBin, writes on the local disk only under WorkerContext.tempDir(), logs only
-# through XDHProcessLogger, and takes its settings from its form.
+# fr.xelians:datahub-studio-worker-parent. The libraries a worker ships are not checked: a library
+# logs through SLF4J, and the platform provides the binding.
 #
-# These rules are about how the worker's own code is written, not about harm to the platform: the
-# libraries a worker ships are not checked against them. A library logs through SLF4J (the platform
-# provides the binding), opens the paths the worker gives it, and reads system properties such as
-# line.separator or java.version for legitimate reasons. Environment variables are another matter:
-# see platform-forbidden-apis.txt.
-#
-# The last group bans, in the code of the worker only, the entry points through which a trusted
-# library reads the environment or the credentials of the platform: the library is trusted for the
-# rest of its API.
+# Reading a variable leaves no trace at run time, so this one stays a rule on the code.
+# Everything else a worker must not do is seen when it runs, by the audit of the executions
+# (fr.xelians:datahub-studio-worker-test): what counts there is what happens, whatever the code.
 
 @defaultMessage A worker logs only through XDHProcessLogger (WorkerContext.logger()), so that its lines reach the supervision of the collect
 java.lang.System#out
@@ -22,39 +16,6 @@ org.slf4j.**
 ch.qos.logback.**
 java.util.logging.**
 
-@defaultMessage A worker never builds a path from a string or a URI: resolve against WorkerContext.tempDir() or use the files of the bins
-java.nio.file.Path#of(java.lang.String,java.lang.String[])
-java.nio.file.Path#of(java.net.URI)
-java.nio.file.Paths#get(java.lang.String,java.lang.String[])
-java.nio.file.Paths#get(java.net.URI)
-java.nio.file.FileSystems#getDefault()
-java.nio.file.FileSystems#newFileSystem(java.net.URI,java.util.Map)
-java.nio.file.FileSystems#newFileSystem(java.net.URI,java.util.Map,java.lang.ClassLoader)
-java.io.File#<init>(java.lang.String)
-java.io.File#<init>(java.lang.String,java.lang.String)
-java.io.File#<init>(java.net.URI)
-java.io.File#listRoots()
-java.io.FileInputStream#<init>(java.lang.String)
-java.io.FileOutputStream#<init>(java.lang.String)
-java.io.FileOutputStream#<init>(java.lang.String,boolean)
-java.io.FileReader#<init>(java.lang.String)
-java.io.FileWriter#<init>(java.lang.String)
-java.io.FileWriter#<init>(java.lang.String,boolean)
-java.io.PrintWriter#<init>(java.lang.String)
-java.io.PrintStream#<init>(java.lang.String)
-java.io.RandomAccessFile#<init>(java.lang.String,java.lang.String)
-java.util.zip.ZipFile#<init>(java.lang.String)
-
-@defaultMessage A worker does not depend on the machine it runs on: take its settings from its form
-java.nio.file.Path#getRoot()
-java.lang.System#getProperty(java.lang.String)
-
-@defaultMessage Reads the environment or the credentials of the platform through a trusted library (audit/trusted-libraries.properties): take the values and the credentials from the form of the worker
-org.apache.commons.text.StringSubstitutor#createInterpolator()
-org.apache.commons.text.lookup.StringLookupFactory#interpolatorStringLookup()
-org.apache.commons.text.lookup.StringLookupFactory#environmentVariableStringLookup()
-org.yaml.snakeyaml.env.EnvScalarConstructor
-io.minio.credentials.EnvironmentProvider
-io.minio.credentials.AwsEnvironmentProvider
-io.minio.credentials.MinioEnvironmentProvider
-io.minio.credentials.IamAwsProvider
+@defaultMessage The environment of the platform holds its own settings and secrets: a worker takes its settings from its form
+java.lang.System#getenv(java.lang.String)
+java.lang.System#getenv()

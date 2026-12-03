@@ -65,108 +65,104 @@ platform:
 | Check | Phase | Fails when |
 | --- | --- | --- |
 | Maven Enforcer | `validate` | the SDK is not `provided`, or older than 4.3.0; a dependency ships Spring, Logback or an AWS SDK |
-| forbiddenapis | `process-classes` | the code of the worker calls an API it must not use (below) |
-| datahub-studio-maven-plugin | `process-classes` | a library the worker ships calls an API that harms the platform, and is not trusted (see [Dependencies of a worker](#dependencies-of-a-worker)) |
+| forbiddenapis | `process-classes` | the code of the worker logs outside `XDHProcessLogger` (`System.out`, `System.err`, SLF4J, Logback, `java.util.logging`), or reads an environment variable (`System.getenv`): the environment of the platform holds its settings and secrets |
+| datahub-studio-maven-plugin | `verify` | a worker was not run by its tests under the harness, broke a rule at run time, or has lines the tests do not run (see [Audit of the executions](#audit-of-the-executions)) |
 
-The forbidden APIs are listed in two files of the SDK jar, in `fr/xelians/xdh/studio/audit/`,
-each with the reason given in the build log. `platform-forbidden-apis.txt` holds what harms the
-platform or the other workers sharing its JVM; it applies to the worker and to the libraries it
-ships:
-
-- stopping the JVM (`System.exit`, `Runtime.halt`);
-- creating threads or pools (`Thread#start`, `Executors`, `ForkJoinPool`, `Timer`, asynchronous
-  `CompletableFuture`, parallel streams): a worker runs in the thread the platform gives it, see
-  [Execution Model](#execution-model). `Thread.sleep` stays allowed;
-- temporary files outside `WorkerContext.tempDir()` (`File.createTempFile` without a directory);
-- reading environment variables (`System.getenv`): the environment of the platform holds its
-  settings and secrets.
-
-`worker-forbidden-apis.txt` holds how the code of the worker is written; it applies to the worker
-only:
-
-- logging outside `XDHProcessLogger` (`System.out`, SLF4J, Logback, `java.util.logging`);
-- building a path from a string or a URI (`Paths.get`, `Path.of`, `new File(String)`…);
-- reading machine settings (`System.getProperty`);
-- the entry points through which a trusted library reads the environment or the credentials of
-  the platform (`StringSubstitutor.createInterpolator()` of commons-text, `EnvScalarConstructor`
-  of snakeyaml, the environment and IAM credential providers of MinIO): the library stays usable,
-  without them.
-
-What the code actually does at run time is the job of the conformance kit, to come in
-`datahub-studio-worker-test`.
+These two rules are the only ones read in the code, from `worker-forbidden-apis.txt` in the SDK jar
+(`fr/xelians/xdh/studio/audit/`). Everything else is seen when the worker runs, whatever the code
+that does it, by the audit of the executions below.
 
 `-Dxdh.audit.skip=true` runs a build without the audit, for local trials only.
 
-#### Dependencies of a worker
+#### Audit of the executions
 
-The libraries a worker ships, its `compile` and `runtime` dependencies, transitive ones included,
-run in the JVM of the platform: they are checked against `platform-forbidden-apis.txt`. Only
-these rules: a library logs through SLF4J (the platform provides the binding), opens the paths
-the worker hands it and reads `line.separator`, which the worker itself must not do but which
-harms no one. `provided` and `test` dependencies are not shipped, so not checked. Each jar is
-checked whole, the classes of every Java release of a multi-release jar included; so is a module
-of the same build.
+The checks above read the code. The audit that counts reads what the worker does: its tests run
+it under the harness of `datahub-studio-worker-test`, as the platform does, with an input bin, an
+output bin and a temporary directory.
 
-Most libraries pass as they are: jackson, gson, jsoup, commons-csv, pdfbox, jdom2, dom4j, jaxb,
-json-path, jjwt, fastexcel, sqlite-jdbc… Others call these APIs for a known reason: a connection
-pool of an HTTP client, the `main()` of a command-line tool shipped in the jar. These are the
-trusted libraries, listed in [`audit/trusted-libraries.properties`](audit/trusted-libraries.properties)
-by use (general purpose, formats, archives, network clients, databases), each with the versions it
-is trusted in, the reason, and what a worker must not do with it (close a client before returning,
-never let a JDBC URL or a Kafka configuration read the environment…). The file also says which
-libraries are not trusted on purpose, and why. A trusted library is not checked at all. Trust goes
-by `groupId:artifactId`, or by `groupId:*` for a whole group, in every version or in a version
-range (`[2.17.0,)` for 2.17.0 and later, `[2.17.0,3)` up to the next major version); a version
-outside the range is checked like any other library. Trusting a library is trusting what it
-pulls: a dependency that comes to the worker through a trusted library is not checked either,
-unless the worker also declares it itself. Trust is not a security review: the audit does not
-look for vulnerabilities.
-
-Trust goes by coordinates, and the jar of a trusted library is not opened: the build trusts the
-jar Maven resolved under these coordinates. On a developer machine that is enough. Whoever signs
-a worker for the platform must resolve the jars from Maven Central or the Xelians repository only,
-in an empty local repository, and ignore the repositories the POM of the worker declares.
-
-When a library breaks a rule, the build log names it, the class and the rule. By default the
-build goes on with these warnings (`xdh.audit.dependencies`, below): a developer is not blocked by
-a library that is not in the list yet, but a worker that ships it is not signed for the platform.
-
-```
-[WARNING] [org.example:fast-csv:1.2.0] Forbidden method invocation: java.lang.Thread#start() [A worker runs in the thread the platform gives it: ...]
-[WARNING] [org.example:fast-csv:1.2.0]   in org.example.fastcsv.AsyncReader (AsyncReader.java:42)
-[WARNING] commons-io:commons-io:2.11.0 is trusted in other versions only (commons-io:commons-io = [2.20.0,3)): its code is checked. If it fails, align its version in <dependencyManagement>
+```xml
+<dependency>
+    <groupId>fr.xelians</groupId>
+    <artifactId>datahub-studio-worker-test</artifactId>
+</dependency>
 ```
 
-In that order:
+```java
+try (WorkerHarness harness = WorkerHarness.create()) {
+    harness.input("invoice.xml", "<invoice/>");
+    harness.transform(new MyTransformer());
+    assertEquals(List.of("invoice.pdf"), harness.published());
+}
+```
 
-1. The library is trusted in another version: align its version in `<dependencyManagement>`,
-   often a transitive dependency pulled in an old version.
-2. The library is a transitive dependency the worker does not need: exclude it with an
-   `<exclusion>`.
-3. Another library does the job without the call: use it.
-4. The call is harmless: propose the library in a pull request on
-   `audit/trusted-libraries.properties`, with the version, the rule it touches (copy the lines of
-   the build log) and why it is harmless. Once merged on `main`, every build sees it.
+`collect`, `transform` and `send` run one step; what a step published is the input of the next.
+External systems (an HTTP or SFTP server) are the business of the test: a worker calls out freely.
 
-A local list (`xdh.audit.trusted-libraries`, below) replaces the whole list and does not trust a
-library for good: the signing CI, the build that signs a worker for the platform, only reads the
-list of this repository.
+The harness watches each execution and fails the test when the execution, whatever the code that
+did it (the worker, a library, a thread either started):
 
-#### Where the list is read
+- read, listed or copied a file outside its input bin, its output bin and its temporary directory;
+- wrote, created, deleted or moved a file outside its output bin and its temporary directory;
+- changed its input bin: what was collected is still there, as it was, after the call;
+- left a file in the directory of the project;
+- fills the temporary directory of the system (`java.io.tmpdir`) at each call;
+- left a file of its bins or of a temporary directory open (a stream never closed);
+- changed what the whole JVM shares, and so every channel of the platform: a system property, the
+  default time zone or locale, the default authenticator, proxy or TLS settings, the standard
+  streams;
+- stopped the JVM (`System.exit`);
+- left a thread running or a connection open (a socket, an HTTP client, a database or SFTP
+  session never closed);
+- started a process.
 
-The build reads the list on `main` of this repository, so a developer sees what the signing CI
-applies, and keeps a copy in the local Maven repository
-(`~/.m2/repository/.cache/datahub-studio/`). The download goes through the proxy of the Maven
-settings (`settings.xml`, `nonProxyHosts` included), without its credentials. When the list cannot
-be downloaded, or the build is offline (`mvn -o`), the build uses that copy; without a copy it
-warns and does not check the dependencies, and the signing CI checks them anyway. A list on `main`
-may change between two builds: a build that passed may fail on a library whose entry was narrowed.
+Nothing outlives an execution: what a worker opens during a call (a file, a connection, a client
+and its threads), it closes before the call returns. `closeResources()` is gone from the SDK: the
+platform never called it.
+
+Three sources, none of them a list of methods: the file system of the JVM, replaced by an audited
+one that refuses the operation on the spot (`java.nio.file`); the flight recorder of the JVM
+(streams of `java.io`, processes, threads); the state of the disk before and after the call. The
+files and connections left open are the ones the system tells of the JVM: on Linux, as the signing
+CI runs.
+
+Reading the JDK, the classpath and a few files of the system (name resolution, time zones,
+certificates, fonts) is always allowed. A library may unpack itself once in the temporary directory
+of the system: when a call leaves files there, the harness runs it a second time, and the second
+run must leave nothing more. The store and the metrics of the harness are put back in between;
+what the test stands in for an external system sees both calls.
+
+`datahub-studio-worker-parent` gives the harness to every worker and runs the tests with the
+audited file system and a temporary directory of the build. A worker that sets the `argLine` of
+Surefire or Failsafe keeps the one of the parent: an execution run without it does not count.
+
+At the `verify` phase, the goal `datahub-studio:audit-execution` gives the verdict, and fails the
+build of a worker that does not pass. A worker passes when:
+
+- every collector, transformer and sender of the module was executed at least once under the
+  harness;
+- no execution broke a rule above, even in a test that expected it;
+- every line of the module is run under the harness: what is not run there is not watched.
+
+**Only the lines run under the harness count.** A line run by another test (a unit test that calls
+a class of the worker directly) is not covered for the audit: everything is tested through
+`collect`, `transform` and `send`, error cases included. In practice:
+
+- create the worker after the harness, inside its block, so that its constructor counts:
+  `try (WorkerHarness harness = WorkerHarness.create()) { harness.transform(new MyTransformer(...)); }`;
+- reach each branch by what the worker receives: the files of the input bin, the body of the
+  webhook, the store, what the stand-in of the external system answers;
+- a helper class of the module is covered by the executions that use it, not by its own unit test;
+- the directory-based method a bin-based worker must still declare (deprecated, never called for
+  it) is not asked to be run.
+
+The build log names each class with the number of lines no execution ran.
 
 | Property | Default | Use |
 | --- | --- | --- |
-| `xdh.audit.dependencies` | `warn` | what a dependency that breaks a rule does to the build: `warn` lists it and lets the build go on, `fail` fails the build, `skip` does not check the dependencies. The rules on the code of the worker always fail the build |
-| `xdh.audit.rules.ref` | `main` | branch or commit of the list; the signing CI pins a commit |
-| `xdh.audit.trusted-libraries` | the file on GitHub at `xdh.audit.rules.ref` | an http(s) URL or a local path, for a build without access to GitHub (behind a proxy that requires credentials, for example) |
+| `xdh.audit.attestation` | none | where to write the attestation of a worker that passes: the SHA-256 of the jar this build made, the workers executed, the plugin that audited. The signing CI signs it and publishes it next to the jar; the platform trusts the audit and loads a jar whose SHA-256 is the one of a signed attestation |
+
+A worker that sets the `argLine` of Surefire or Failsafe keeps `@{argLine}` in it, for the
+coverage agent.
 
 ---
 
