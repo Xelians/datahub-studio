@@ -12,12 +12,17 @@ import fr.xelians.xdh.studio.storage.OutputBin;
 import fr.xelians.xdh.studio.storage.StoredFile;
 import fr.xelians.xdh.studio.transformer.TransformResult;
 import fr.xelians.xdh.studio.transformer.Transformer;
+import fr.xelians.xdh.studio.transformer.TransformerConfiguration;
+import fr.xelians.xdh.studio.form.WorkerForm;
+import fr.xelians.xdh.studio.translation.Label;
 import java.io.InputStream;
 import java.io.OutputStream;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.concurrent.CountDownLatch;
 import org.junit.jupiter.api.Test;
 
@@ -358,6 +363,119 @@ class WorkerHarnessTest {
                     assertThrows(IllegalStateException.class, () -> harness.transform(transformer((in, out, context) -> { throw new IllegalStateException("bad file"); })));
 
             assertEquals("bad file", failure.getMessage());
+        }
+    }
+
+    /** A transformer the platform builds from its form: a prefix, a count and a header file. */
+    public static class Prefixer implements Transformer {
+        static Path secret;
+        private final String prefix;
+        private final int times;
+        private final Path header;
+
+        public Prefixer(String prefix, int times, Path header) throws Exception {
+            if (secret != null) {
+                Files.readAllBytes(secret);
+            }
+            this.prefix = prefix == null ? "" : prefix.repeat(times);
+            this.times = times;
+            this.header = header;
+        }
+
+        @Override
+        public StepResult transform(InputBin collected, OutputBin transformed, WorkerContext context) throws Exception {
+            String head = header == null ? "" : Files.readString(header);
+            for (StoredFile file : collected.files()) {
+                try (InputStream in = file.open(); OutputStream out = transformed.create(file.name())) {
+                    out.write((head + prefix + new String(in.readAllBytes(), StandardCharsets.UTF_8)).getBytes(StandardCharsets.UTF_8));
+                }
+            }
+            return new StepResult(times + " time(s)");
+        }
+
+        @Override
+        @SuppressWarnings("removal")
+        public TransformResult transform(List<String> names, Path source, Path target, XDHProcessLogger logger) {
+            throw new UnsupportedOperationException();
+        }
+    }
+
+    /** The configuration of {@link Prefixer}. */
+    public static class PrefixerConfiguration implements TransformerConfiguration {
+        public Label.Translation name() { return Label.of("Prefixer"); }
+        public String id() { return "prefixer"; }
+        public String version() { return "1.0"; }
+        public Class<? extends Transformer> getTransformerClass() { return Prefixer.class; }
+
+        public WorkerForm.Form form() {
+            return fields().addInputTextText("prefix", Label.of("Prefix"), false).and().build();
+        }
+
+        WorkerForm.Builder fields() {
+            return WorkerForm.builder().addInputTextInt("times", Label.of("Times"), true).and().addInputFormFile("header", Label.of("Header"), false).and();
+        }
+    }
+
+    /** A form that misses a parameter of the constructor. */
+    public static class PartialPrefixerConfiguration extends PrefixerConfiguration {
+        @Override
+        public WorkerForm.Form form() {
+            return fields().build();
+        }
+    }
+
+    @Test
+    void aWorkerBuiltFromItsConfigurationGetsTheValuesOfItsFormByName() throws Exception {
+        Path header = outside();
+        Files.writeString(header, "# ");
+        try (WorkerHarness harness = WorkerHarness.create()) {
+            harness.input("a.txt", "hello");
+            Map<String, Object> values = new HashMap<>();
+            values.put("prefix", ">");
+            values.put("times", 2);
+            // A file of the form: copied next to the bins, where the worker may read it
+            values.put("header", header);
+
+            StepResult result = harness.transform(PrefixerConfiguration.class, values);
+
+            assertEquals("# >>hello", harness.outputText("a.txt"));
+            assertEquals("2 time(s)", result.getMessage());
+            assertTrue(harness.lastReport().clean(), harness.lastReport().violations().toString());
+            assertEquals(Prefixer.class.getName(), harness.lastReport().worker());
+        } finally {
+            Files.deleteIfExists(header);
+        }
+    }
+
+    @Test
+    void theConstructorOfAWorkerBuiltFromItsConfigurationIsWatched() throws Exception {
+        Prefixer.secret = outside();
+        try (WorkerHarness harness = WorkerHarness.create()) {
+            harness.input("a.txt", "hello");
+
+            AssertionError error = assertThrows(AssertionError.class, () -> harness.transform(PrefixerConfiguration.class, Map.of("times", 1)));
+
+            assertTrue(error.getMessage().contains("read outside the bins and the temporary directory: " + Prefixer.secret.toRealPath()), error.getMessage());
+        } finally {
+            Files.deleteIfExists(Prefixer.secret);
+            Prefixer.secret = null;
+        }
+    }
+
+    @Test
+    void aWorkerThePlatformWouldNotLoadOrStartIsRefused() {
+        try (WorkerHarness harness = WorkerHarness.create()) {
+            harness.input("a.txt", "hello");
+
+            IllegalStateException load = assertThrows(IllegalStateException.class, () -> harness.transform(PartialPrefixerConfiguration.class, Map.of("times", 1)));
+            IllegalArgumentException mandatory = assertThrows(IllegalArgumentException.class, () -> harness.transform(PrefixerConfiguration.class, Map.of("prefix", ">")));
+            IllegalArgumentException type = assertThrows(IllegalArgumentException.class, () -> harness.transform(PrefixerConfiguration.class, Map.of("times", "2")));
+            IllegalArgumentException unknown = assertThrows(IllegalArgumentException.class, () -> harness.transform(PrefixerConfiguration.class, Map.of("times", 1, "prefx", ">")));
+
+            assertTrue(load.getMessage().contains("No form input define for parameter : prefix"), load.getMessage());
+            assertTrue(mandatory.getMessage().contains("mandatory parameter times not present"), mandatory.getMessage());
+            assertTrue(type.getMessage().contains("the value 2 of times is not of type int"), type.getMessage());
+            assertTrue(unknown.getMessage().contains("[prefx]"), unknown.getMessage());
         }
     }
 

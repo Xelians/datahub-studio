@@ -139,6 +139,14 @@ final class ExecutionAudit {
                 }
             }
         }
+        // The agents of the JVM (JaCoCo) load their classes when a class is first loaded: a worker
+        // the harness builds is loaded under watch
+        for (String argument : java.lang.management.ManagementFactory.getRuntimeMXBean().getInputArguments()) {
+            if (argument.startsWith("-javaagent:")) {
+                String jar = argument.substring("-javaagent:".length()).split("=", 2)[0];
+                readable.add(real(Path.of(jar)));
+            }
+        }
         SYSTEM_READS.forEach(p -> readable.add(real(Path.of(p))));
     }
 
