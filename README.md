@@ -163,10 +163,29 @@ a class of the worker directly) is not covered for the audit: everything is test
 - the directory-based method a bin-based worker must still declare (deprecated, never called for
   it) is not asked to be run.
 
+A method no execution can run is declared `@Unwatched`, with its kind and its reason, rather than
+run by a contrived test:
+
+```java
+@Unwatched(kind = Unwatched.Kind.NEVER_CALLED, reason = "HttpClient checks the server through SSLEngine only")
+public void checkServerTrusted(X509Certificate[] chain, String authType) { }
+```
+
+| Kind | For | Checked |
+| --- | --- | --- |
+| `NEVER_CALLED` | a method required by a type the worker extends or implements, that neither the platform nor the JDK calls | it overrides a method of a supertype: otherwise it is dead code, to delete |
+| `NOT_REPRODUCIBLE` | code that may run on the platform but that no test can bring about (an interruption at the stop of the platform, a full disk) | accepted only when `xdh.audit.unwatched` names it |
+
+Whatever its kind, a declared method must not run under the harness: when it does, it is watched,
+and the audit asks to remove the declaration. The reason is never blank. The build log and the
+attestation name each declared method with its kind and its reason, for the one who signs it, and
+the attestation says `100% of the watched lines`.
+
 The build log names each class with the number of lines no execution ran.
 
 | Property | Default | Use |
 | --- | --- | --- |
+| `xdh.audit.unwatched` | `NEVER_CALLED` | the kinds of `@Unwatched` the build accepts, separated by commas |
 | `xdh.audit.attestation` | none | where to write the attestation of a worker that passes: the SHA-256 of the jar this build made, the workers executed, the plugin that audited. The signing CI signs it and publishes it next to the jar; the platform trusts the audit and loads a jar whose SHA-256 is the one of a signed attestation |
 
 A worker that sets the `argLine` of Surefire or Failsafe keeps `@{argLine}` in it, for the
