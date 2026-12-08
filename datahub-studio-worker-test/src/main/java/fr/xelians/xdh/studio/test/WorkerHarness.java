@@ -5,15 +5,19 @@ import fr.xelians.xdh.studio.ChannelStore;
 import fr.xelians.xdh.studio.StepResult;
 import fr.xelians.xdh.studio.WorkerContext;
 import fr.xelians.xdh.studio.collector.Collector;
+import fr.xelians.xdh.studio.collector.CollectorConfiguration;
 import fr.xelians.xdh.studio.logging.Step;
 import fr.xelians.xdh.studio.logging.XDHProcessLogger;
 import fr.xelians.xdh.studio.sender.Sender;
+import fr.xelians.xdh.studio.sender.SenderConfiguration;
 import fr.xelians.xdh.studio.sender.SenderResult;
 import fr.xelians.xdh.studio.storage.InputBin;
 import fr.xelians.xdh.studio.storage.LegacyBridge;
 import fr.xelians.xdh.studio.storage.OutputBin;
 import fr.xelians.xdh.studio.storage.StoredFile;
 import fr.xelians.xdh.studio.tools.TempWorkDir;
+import fr.xelians.xdh.studio.transformer.Transformer;
+import fr.xelians.xdh.studio.transformer.TransformerConfiguration;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
@@ -30,6 +34,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.concurrent.Callable;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.function.Supplier;
 import java.util.stream.Stream;
 import org.slf4j.LoggerFactory;
 
@@ -43,7 +48,7 @@ import org.slf4j.LoggerFactory;
  * <pre>{@code
  * try (WorkerHarness harness = WorkerHarness.create()) {
  *     harness.input("invoice.xml", "<invoice/>");
- *     harness.transform(new MyTransformer());
+ *     harness.transform(MyTransformerConfiguration.class, Map.of("format", "pdf"));
  *     assertEquals(List.of("invoice.pdf"), harness.published());
  * }
  * }</pre>
@@ -55,6 +60,7 @@ import org.slf4j.LoggerFactory;
 public final class WorkerHarness implements AutoCloseable {
 
     private final Path root;
+    private final Path parameters;
     private final Map<String, String> store = new ConcurrentHashMap<>();
     private final Map<String, Long> metrics = new ConcurrentHashMap<>();
     private Path input;
@@ -66,6 +72,7 @@ public final class WorkerHarness implements AutoCloseable {
     private WorkerHarness(Path root) throws IOException {
         this.root = root;
         this.input = Files.createDirectory(root.resolve("input"));
+        this.parameters = Files.createDirectory(root.resolve("parameters"));
     }
 
     /** A harness of its own directory, under {@code target/} when the test runs in a Maven module. */
@@ -74,9 +81,6 @@ public final class WorkerHarness implements AutoCloseable {
             Path target = Path.of("target");
             Path parent = Files.isDirectory(target) ? Files.createDirectories(target.resolve("xdh-worker-harness")) : null;
             Path root = parent == null ? Files.createTempDirectory("xdh-worker-harness") : Files.createTempDirectory(parent, "run");
-            // The lines run from here to the end of each call are the ones of the harness: the
-            // worker is created after the harness, so that its constructor counts
-            HarnessCoverage.begin();
             return new WorkerHarness(root.toAbsolutePath());
         } catch (IOException e) {
             throw new UncheckedIOException(e);
@@ -113,16 +117,58 @@ public final class WorkerHarness implements AutoCloseable {
         return metrics;
     }
 
+    /**
+     * Builds the collector as the platform does, from its configuration class (public, without
+     * parameter) and the values of its form (a missing value is {@code null}), and runs it: the
+     * configuration, the constructor and the call are watched, and their lines count for the
+     * audit. The platform keeps the instance from one execution to the next; so does the harness
+     * for the run again of a call.
+     *
+     * <pre>{@code
+     * harness.collect(MyCollectorConfiguration.class, Map.of("url", server.url(), "pageSize", 10));
+     * }</pre>
+     *
+     * A value of a file field (a {@link Path}) is copied next to the bins, where the worker may read it.
+     */
+    public StepResult collect(Class<? extends CollectorConfiguration> configuration, Map<String, ?> values) throws Exception {
+        // Copied before the watch: the test reads its files where it wants
+        Map<String, Object> copied = files(values);
+        return run(configuration.getName(), () -> WorkerInstantiation.instantiate(configuration, CollectorConfiguration::getCollectorClass, copied),
+                "collect", Step.COLLECT, (collector, in, out, context) -> collector.collect(out, context));
+    }
+
+    /** Builds the transformer from its configuration and the values of its form, and runs it: see {@link #collect(Class, Map)}. */
+    public StepResult transform(Class<? extends TransformerConfiguration> configuration, Map<String, ?> values) throws Exception {
+        // Copied before the watch: the test reads its files where it wants
+        Map<String, Object> copied = files(values);
+        return run(configuration.getName(), () -> WorkerInstantiation.instantiate(configuration, TransformerConfiguration::getTransformerClass, copied),
+                "transform", Step.TRANSFORMATION, Transformer::transform);
+    }
+
+    /** Builds the sender from its configuration and the values of its form, and runs it: see {@link #collect(Class, Map)}. */
+    public SenderResult send(Class<? extends SenderConfiguration> configuration, Map<String, ?> values) throws Exception {
+        // Copied before the watch: the test reads its files where it wants
+        Map<String, Object> copied = files(values);
+        return run(configuration.getName(), () -> WorkerInstantiation.instantiate(configuration, SenderConfiguration::getSenderClass, copied),
+                "send", Step.TRANSFER, Sender::send);
+    }
+
+    /**
+     * Runs a collector the test built. Its constructor and its configuration are not watched, and
+     * their lines do not count for the audit: prefer {@link #collect(Class, Map)}.
+     */
     public StepResult collect(Collector collector) throws Exception {
-        return run(collector, "collect", Step.COLLECT, (in, out, context) -> collector.collect(out, context));
+        return run(collector.getClass().getName(), () -> collector, "collect", Step.COLLECT, (c, in, out, context) -> c.collect(out, context));
     }
 
-    public StepResult transform(fr.xelians.xdh.studio.transformer.Transformer transformer) throws Exception {
-        return run(transformer, "transform", Step.TRANSFORMATION, transformer::transform);
+    /** Runs a transformer the test built: see {@link #collect(Collector)}. */
+    public StepResult transform(Transformer transformer) throws Exception {
+        return run(transformer.getClass().getName(), () -> transformer, "transform", Step.TRANSFORMATION, Transformer::transform);
     }
 
+    /** Runs a sender the test built: see {@link #collect(Collector)}. */
     public SenderResult send(Sender sender) throws Exception {
-        return run(sender, "send", Step.TRANSFER, sender::send);
+        return run(sender.getClass().getName(), () -> sender, "send", Step.TRANSFER, Sender::send);
     }
 
     /** The names of the files the last call published. */
@@ -154,16 +200,22 @@ public final class WorkerHarness implements AutoCloseable {
     }
 
     @FunctionalInterface
-    private interface Call<R> {
-        R call(InputBin input, OutputBin output, WorkerContext context) throws Exception;
+    private interface Call<W, R> {
+        R call(W worker, InputBin input, OutputBin output, WorkerContext context) throws Exception;
     }
 
-    private <R> R run(Object worker, String kind, Step step, Call<R> call) throws Exception {
+    private <W, R> R run(String given, Callable<W> factory, String kind, Step step, Call<W, R> call) throws Exception {
         executions++;
+        // One instance for the call and its run again, built under watch by the first
+        Object[] built = new Object[1];
+        @SuppressWarnings("unchecked")
+        Callable<W> once = () -> (W) (built[0] == null ? built[0] = factory.call() : built[0]);
+        // The worker, once built; until then, what the test gave
+        Supplier<String> worker = () -> built[0] == null ? given : built[0].getClass().getName();
         Map<String, String> storeBefore = new HashMap<>(store);
         Map<String, Long> metricsBefore = new HashMap<>(metrics);
         Path out = root.resolve("execution-" + executions).resolve("output");
-        ExecutionAudit.Outcome<R> outcome = attempt(worker, kind, step, call, out.getParent(), input);
+        ExecutionAudit.Outcome<R> outcome = attempt(worker, once, kind, step, call, out.getParent(), input);
         List<String> violations = new ArrayList<>(outcome.violations());
 
         // Files are left in the temporary directory of the JVM. A library that unpacks itself there
@@ -174,13 +226,13 @@ public final class WorkerHarness implements AutoCloseable {
             Map<String, Long> metricsAfter = new HashMap<>(metrics);
             restore(store, storeBefore);
             restore(metrics, metricsBefore);
-            ExecutionAudit.Outcome<R> again = attempt(worker, kind, step, call, root.resolve("execution-" + executions + "-again"), input);
+            ExecutionAudit.Outcome<R> again = attempt(worker, once, kind, step, call, root.resolve("execution-" + executions + "-again"), input);
             restore(store, storeAfter);
             restore(metrics, metricsAfter);
             violations.addAll(again.violations());
             again.left().forEach(file -> violations.add("the temporary directory of the system grows at each execution: " + file));
         }
-        lastReport = new ExecutionReport(worker.getClass().getName(), kind, ExecutionAudit.complete(), violations);
+        lastReport = new ExecutionReport(worker.get(), kind, ExecutionAudit.complete(), violations);
         lastReport.write();
 
         // A rule broken comes first: the failure of the worker is often its consequence
@@ -199,7 +251,7 @@ public final class WorkerHarness implements AutoCloseable {
         return outcome.result();
     }
 
-    private <R> ExecutionAudit.Outcome<R> attempt(Object worker, String kind, Step step, Call<R> call, Path execution, Path input) throws IOException {
+    private <W, R> ExecutionAudit.Outcome<R> attempt(Supplier<String> worker, Callable<W> factory, String kind, Step step, Call<W, R> call, Path execution, Path input) throws IOException {
         Files.createDirectory(execution);
         Path out = Files.createDirectory(execution.resolve("output"));
         Path temp = Files.createDirectory(execution.resolve("temp"));
@@ -209,10 +261,13 @@ public final class WorkerHarness implements AutoCloseable {
         Callable<R> body =
                 () -> {
                     ClassLoader previous = Thread.currentThread().getContextClassLoader();
-                    Thread.currentThread().setContextClassLoader(worker.getClass().getClassLoader());
                     bind(temp);
                     try {
-                        return call.call(bins.input(), bins.output(), context);
+                        // As the platform does: the configuration and the constructor of the worker,
+                        // then its call, with the class loader of the worker
+                        W w = factory.call();
+                        Thread.currentThread().setContextClassLoader(w.getClass().getClassLoader());
+                        return call.call(w, bins.input(), bins.output(), context);
                     } finally {
                         unbind();
                         Thread.currentThread().setContextClassLoader(previous);
@@ -223,7 +278,7 @@ public final class WorkerHarness implements AutoCloseable {
                 new Thread(
                         () -> {
                             ExecutionReport report =
-                                    new ExecutionReport(worker.getClass().getName(), kind, ExecutionAudit.complete(), List.of("the JVM was stopped during the execution (System.exit)"));
+                                    new ExecutionReport(worker.get(), kind, ExecutionAudit.complete(), List.of("the JVM was stopped during the execution (System.exit)"));
                             System.err.println(message(report));
                             try {
                                 report.write();
@@ -233,16 +288,33 @@ public final class WorkerHarness implements AutoCloseable {
                         });
         Runtime.getRuntime().addShutdownHook(exit);
         ExecutionAudit.Outcome<R> outcome;
+        // The lines that count for the audit are the ones run under watch: what the test ran
+        // before (a worker it built, a configuration it read) does not
+        HarnessCoverage.begin();
         try {
-            outcome = new ExecutionAudit(List.of(input), List.of(out, temp), execution).run(body);
+            outcome = new ExecutionAudit(List.of(input, parameters), List.of(out, temp), execution).run(body);
         } finally {
             HarnessCoverage.end();
-            HarnessCoverage.begin();
             Runtime.getRuntime().removeShutdownHook(exit);
         }
         // As the platform does: the temporary directory does not outlive the call
         delete(temp);
         return outcome;
+    }
+
+    /**
+     * The values of a form, the files copied next to the bins: the platform gives a worker the
+     * files of its form in a directory of its own, that the worker may read, not change.
+     */
+    private Map<String, Object> files(Map<String, ?> values) throws IOException {
+        Map<String, Object> copied = new HashMap<>(values);
+        for (Map.Entry<String, ?> entry : values.entrySet()) {
+            if (entry.getValue() instanceof Path file) {
+                Path directory = Files.createDirectories(parameters.resolve(checked(entry.getKey())));
+                copied.put(entry.getKey(), Files.copy(file, directory.resolve(file.getFileName()), StandardCopyOption.REPLACE_EXISTING));
+            }
+        }
+        return copied;
     }
 
     private static <K, V> void restore(Map<K, V> map, Map<K, V> state) {

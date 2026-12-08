@@ -17,8 +17,8 @@ final class HarnessCoverage {
     private HarnessCoverage() {}
 
     /**
-     * When a harness is created and after each of its executions: what the tests ran so far goes to
-     * the file of JaCoCo, and the count starts again.
+     * When an execution starts: what the tests ran so far goes to the file of JaCoCo, and the count
+     * starts again.
      */
     static void begin() {
         Object agent = agent();
@@ -38,8 +38,8 @@ final class HarnessCoverage {
     }
 
     /**
-     * After an execution: what ran since the harness was created or since its last execution (the
-     * constructor of the worker, then the call), written next to the reports of the harness.
+     * After an execution: what ran under watch (the configuration and the constructor of a worker
+     * the harness built, then the call), written next to the reports of the harness.
      */
     static void end() throws IOException {
         Object agent = agent();

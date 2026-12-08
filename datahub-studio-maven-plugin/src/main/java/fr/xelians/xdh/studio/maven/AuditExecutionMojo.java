@@ -1,6 +1,20 @@
 package fr.xelians.xdh.studio.maven;
 
+import fr.xelians.xdh.studio.audit.Unwatched;
+import java.lang.reflect.Method;
+import java.lang.reflect.Modifier;
+import java.util.ArrayDeque;
+import java.util.Arrays;
+import java.util.Deque;
+import java.util.EnumSet;
+import java.util.stream.Collectors;
 import org.jacoco.core.tools.ExecFileLoader;
+import org.objectweb.asm.AnnotationVisitor;
+import org.objectweb.asm.ClassReader;
+import org.objectweb.asm.ClassVisitor;
+import org.objectweb.asm.MethodVisitor;
+import org.objectweb.asm.Opcodes;
+import org.objectweb.asm.Type;
 import org.jacoco.core.analysis.IMethodCoverage;
 import org.jacoco.core.analysis.IClassCoverage;
 import org.jacoco.core.analysis.CoverageBuilder;
@@ -47,7 +61,9 @@ import org.apache.maven.project.MavenProject;
  *   <li>every collector, transformer and sender of the module was executed at least once;
  *   <li>no execution read or wrote outside its bins and its temporary directory, started a
  *       process or left a thread running;
- *   <li>the tests cover every line of the module: what was not run was not watched.
+ *   <li>the tests cover every line of the module: what was not run was not watched. A method
+ *       declared {@link Unwatched} is left out, once its declaration is checked, and named in the
+ *       attestation.
  * </ul>
  *
  * <p>No list of methods nor of libraries: what counts is what happened, whatever the code that
@@ -81,6 +97,16 @@ public class AuditExecutionMojo extends AbstractMojo {
   // deprecated, never called by the platform for it, so not asked to be run
   private final Map<String, Set<String>> legacyMethods = new HashMap<>();
 
+  private static final String UNWATCHED = Type.getDescriptor(Unwatched.class);
+
+  /** The kinds of {@link Unwatched} this build accepts, separated by commas. */
+  @Parameter(property = "xdh.audit.unwatched", defaultValue = "NEVER_CALLED")
+  private String unwatchedKinds;
+
+  // For each class of the module, its methods declared @Unwatched, by name and descriptor
+  private final Map<String, Map<String, Declared>> unwatched = new TreeMap<>();
+  private final List<String> declarationErrors = new ArrayList<>();
+
   /** Where to write the attestation of a worker that passes; nothing is written otherwise. */
   @Parameter(property = "xdh.audit.attestation")
   private File attestation;
@@ -98,12 +124,16 @@ public class AuditExecutionMojo extends AbstractMojo {
     if ("pom".equals(project.getPackaging())) {
       return;
     }
-    List<String> workers = workers();
+    Set<Unwatched.Kind> accepted = acceptedKinds(unwatchedKinds);
+    List<String> workers = workers(accepted);
     Map<String, Integer> executions = new TreeMap<>();
     workers.forEach(w -> executions.put(w, 0));
     List<String> errors = new ArrayList<>(executionErrors(workers, readReports(), executions));
+    errors.addAll(declarationErrors);
     Coverage covered = readCoverage();
     errors.addAll(covered.errors());
+    List<Declared> declared = unwatched.values().stream().flatMap(m -> m.values().stream()).toList();
+    declared.forEach(d -> getLog().info("Unwatched, " + d.kind() + ": " + d.signature() + " - " + d.reason()));
 
     executions.forEach((worker, count) -> getLog().info("Executed " + count + " time(s) under the harness: " + worker));
     if (!errors.isEmpty()) {
@@ -113,7 +143,7 @@ public class AuditExecutionMojo extends AbstractMojo {
     }
     getLog().info(project.getArtifactId() + " passes the audit of its executions: " + workers.size() + " worker(s), " + covered.lines() + " lines covered");
     if (attestation != null) {
-      writeAttestation(executions, covered.lines());
+      writeAttestation(executions, covered.lines(), declared);
     }
   }
 
@@ -199,13 +229,22 @@ public class AuditExecutionMojo extends AbstractMojo {
       CoverageBuilder builder = new CoverageBuilder();
       new Analyzer(recorded.getExecutionDataStore(), builder).analyzeAll(classes);
       Map<String, long[]> lines = new TreeMap<>();
+      List<String> runErrors = new ArrayList<>();
       for (IClassCoverage type : builder.getClasses()) {
         String name = type.getName().replace('/', '.');
         Set<String> skipped = legacyMethods.getOrDefault(name, Set.of());
+        Map<String, Declared> declared = unwatched.getOrDefault(name, Map.of());
         long missed = 0;
         long covered = 0;
         for (IMethodCoverage method : type.getMethods()) {
           if (skipped.contains(method.getName() + method.getDesc())) {
+            continue;
+          }
+          Declared d = declared.get(method.getName() + method.getDesc());
+          if (d != null) {
+            if (method.getLineCounter().getCoveredCount() > 0) {
+              runErrors.add(d.signature() + ": declared @Unwatched(" + d.kind() + ") but run under the harness: it is watched, remove @Unwatched");
+            }
             continue;
           }
           missed += method.getLineCounter().getMissedCount();
@@ -215,7 +254,9 @@ public class AuditExecutionMojo extends AbstractMojo {
           lines.put(name, new long[] {missed, covered});
         }
       }
-      return coverage(lines);
+      Coverage coverage = coverage(lines);
+      runErrors.addAll(coverage.errors());
+      return new Coverage(coverage.lines(), runErrors);
     } catch (IOException e) {
       throw new MojoExecutionException("Cannot read what the harness recorded in " + reports, e);
     }
@@ -240,8 +281,11 @@ public class AuditExecutionMojo extends AbstractMojo {
     return read;
   }
 
-  /** The concrete collectors, transformers and senders among the classes of the module. */
-  private List<String> workers() throws MojoExecutionException {
+  /**
+   * The concrete collectors, transformers and senders among the classes of the module; reads on
+   * the way the methods of every class declared {@link Unwatched}, and checks them.
+   */
+  private List<String> workers(Set<Unwatched.Kind> accepted) throws MojoExecutionException {
     Path classes = Path.of(project.getBuild().getOutputDirectory());
     if (!Files.isDirectory(classes)) {
       return List.of();
@@ -269,6 +313,11 @@ public class AuditExecutionMojo extends AbstractMojo {
           }
           try {
             Class<?> candidate = Class.forName(name, false, loader);
+            List<Declared> declared = unwatched(Files.readAllBytes(file));
+            for (Declared d : declared) {
+              unwatched.computeIfAbsent(name, k -> new TreeMap<>()).put(d.method() + d.descriptor(), d);
+              declarationErrors.addAll(declarationErrors(candidate, d, accepted));
+            }
             boolean concrete = !candidate.isInterface() && !java.lang.reflect.Modifier.isAbstract(candidate.getModifiers());
             if (concrete && types.stream().anyMatch(t -> t.isAssignableFrom(candidate))) {
               workers.add(name);
@@ -319,7 +368,120 @@ public class AuditExecutionMojo extends AbstractMojo {
     return binBased ? declared : Set.of();
   }
 
-  private void writeAttestation(Map<String, Integer> executions, long lines) throws MojoExecutionException {
+  /** A method declared {@link Unwatched}, as the bytecode gives it. */
+  record Declared(String type, String method, String descriptor, String kind, String reason) {
+    /** The method as a reader writes it: {@code a.B$1.check(X509Certificate[], String)}. */
+    String signature() {
+      return type + "." + method + Arrays.stream(Type.getArgumentTypes(descriptor))
+          .map(t -> t.getClassName().substring(t.getClassName().lastIndexOf('.') + 1))
+          .collect(Collectors.joining(", ", "(", ")"));
+    }
+  }
+
+  /** The methods of a class declared {@link Unwatched}: retained in the class file only. */
+  static List<Declared> unwatched(byte[] classFile) {
+    List<Declared> found = new ArrayList<>();
+    ClassReader reader = new ClassReader(classFile);
+    String type = reader.getClassName().replace('/', '.');
+    reader.accept(
+        new ClassVisitor(Opcodes.ASM9) {
+          @Override
+          public MethodVisitor visitMethod(int access, String method, String descriptor, String signature, String[] exceptions) {
+            return new MethodVisitor(Opcodes.ASM9) {
+              @Override
+              public AnnotationVisitor visitAnnotation(String annotation, boolean visible) {
+                if (!UNWATCHED.equals(annotation)) {
+                  return null;
+                }
+                String[] values = new String[2];
+                return new AnnotationVisitor(Opcodes.ASM9) {
+                  @Override
+                  public void visitEnum(String name, String enumDescriptor, String value) {
+                    values[0] = value;
+                  }
+
+                  @Override
+                  public void visit(String name, Object value) {
+                    values[1] = String.valueOf(value);
+                  }
+
+                  @Override
+                  public void visitEnd() {
+                    found.add(new Declared(type, method, descriptor, values[0], values[1]));
+                  }
+                };
+              }
+            };
+          }
+        },
+        ClassReader.SKIP_CODE | ClassReader.SKIP_DEBUG | ClassReader.SKIP_FRAMES);
+    return found;
+  }
+
+  /** What is wrong with a declaration, whatever the executions: the run itself is checked with the coverage. */
+  static List<String> declarationErrors(Class<?> type, Declared declared, Set<Unwatched.Kind> accepted) {
+    List<String> errors = new ArrayList<>();
+    String prefix = declared.signature() + ": @Unwatched(" + declared.kind() + ") ";
+    if (declared.reason() == null || declared.reason().isBlank()) {
+      errors.add(prefix + "without a reason: say why, for the one who signs the attestation");
+    }
+    Unwatched.Kind kind = Unwatched.Kind.valueOf(declared.kind());
+    if (!accepted.contains(kind)) {
+      errors.add(prefix + "is not accepted by this build (xdh.audit.unwatched=" + accepted.stream().map(Enum::name).collect(Collectors.joining(",")) + ")");
+    }
+    if (kind == Unwatched.Kind.NEVER_CALLED && !overrides(type, declared)) {
+      errors.add(prefix + "but it overrides no method of a supertype: a method nobody calls is dead code, delete it");
+    }
+    return errors;
+  }
+
+  /** Whether the method overrides or implements a method of a supertype of its class. */
+  private static boolean overrides(Class<?> type, Declared declared) {
+    Method own = Arrays.stream(type.getDeclaredMethods())
+        .filter(m -> m.getName().equals(declared.method()) && Type.getMethodDescriptor(m).equals(declared.descriptor()))
+        .findFirst()
+        .orElse(null);
+    if (own == null || Modifier.isStatic(own.getModifiers()) || Modifier.isPrivate(own.getModifiers())) {
+      return false;
+    }
+    Deque<Class<?>> supertypes = new ArrayDeque<>(Arrays.asList(type.getInterfaces()));
+    if (type.getSuperclass() != null) {
+      supertypes.add(type.getSuperclass());
+    }
+    while (!supertypes.isEmpty()) {
+      Class<?> supertype = supertypes.pop();
+      try {
+        Method inherited = supertype.getDeclaredMethod(own.getName(), own.getParameterTypes());
+        if (!Modifier.isStatic(inherited.getModifiers()) && !Modifier.isPrivate(inherited.getModifiers())) {
+          return true;
+        }
+      } catch (NoSuchMethodException e) {
+        // not declared here: further up
+      }
+      supertypes.addAll(Arrays.asList(supertype.getInterfaces()));
+      if (supertype.getSuperclass() != null) {
+        supertypes.add(supertype.getSuperclass());
+      }
+    }
+    return false;
+  }
+
+  static Set<Unwatched.Kind> acceptedKinds(String kinds) throws MojoExecutionException {
+    Set<Unwatched.Kind> accepted = EnumSet.noneOf(Unwatched.Kind.class);
+    for (String kind : kinds == null ? new String[0] : kinds.split(",")) {
+      if (kind.isBlank()) {
+        continue;
+      }
+      try {
+        accepted.add(Unwatched.Kind.valueOf(kind.trim()));
+      } catch (IllegalArgumentException e) {
+        throw new MojoExecutionException("xdh.audit.unwatched: unknown kind " + kind.trim() + ", expected among " + Arrays.toString(Unwatched.Kind.values()));
+      }
+    }
+    return accepted;
+  }
+
+  private void writeAttestation(Map<String, Integer> executions, long lines, List<Declared> declared) throws MojoExecutionException {
     File jar = project.getArtifact().getFile();
     if (jar == null || !jar.isFile()) {
       throw new MojoExecutionException("No jar to attest: run the goal after the package phase (mvn verify)");
@@ -337,7 +499,8 @@ public class AuditExecutionMojo extends AbstractMojo {
             + "  \"auditor\": \"" + json(auditor) + "\",\n"
             + "  \"workers\": [" + workers + "\n  ],\n"
             + "  \"linesCovered\": " + lines + ",\n"
-            + "  \"coverage\": \"100%\",\n"
+            + "  \"coverage\": \"" + (declared.isEmpty() ? "100%" : "100% of the watched lines") + "\",\n"
+            + "  \"unwatched\": [" + unwatchedJson(declared) + "],\n"
             + "  \"auditedAt\": \"" + Instant.now().truncatedTo(ChronoUnit.SECONDS) + "\"\n"
             + "}\n";
     try {
@@ -349,6 +512,12 @@ public class AuditExecutionMojo extends AbstractMojo {
       throw new MojoExecutionException("Cannot write the attestation to " + attestation, e);
     }
     getLog().info("Attestation of " + jar.getName() + " written to " + attestation);
+  }
+
+  private static String unwatchedJson(List<Declared> declared) {
+    return declared.stream()
+        .map(d -> "\n    { \"method\": \"" + json(d.signature()) + "\", \"kind\": \"" + d.kind() + "\", \"reason\": \"" + json(d.reason()) + "\" }")
+        .collect(Collectors.joining(",")) + (declared.isEmpty() ? "" : "\n  ");
   }
 
   static String json(String value) {

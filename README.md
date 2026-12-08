@@ -90,10 +90,18 @@ output bin and a temporary directory.
 ```java
 try (WorkerHarness harness = WorkerHarness.create()) {
     harness.input("invoice.xml", "<invoice/>");
-    harness.transform(new MyTransformer());
+    harness.transform(MyTransformerConfiguration.class, Map.of("format", "pdf", "pages", 10));
     assertEquals(List.of("invoice.pdf"), harness.published());
 }
 ```
+
+The harness builds the worker as the platform does: it creates the configuration, checks that the
+form matches the constructor, and calls the constructor with the values of the form, bound by
+parameter name (a missing value is `null`). A worker the platform would refuse to load or to start
+is refused. The configuration, the constructor and the call are all watched. A file field (a
+`Path`) is copied next to the bins, where the worker may read it. `transform(new MyTransformer())`
+still runs a worker the test built, but its constructor and its configuration are then neither
+watched nor counted.
 
 `collect`, `transform` and `send` run one step; what a step published is the input of the next.
 External systems (an HTTP or SFTP server) are the business of the test: a worker calls out freely.
@@ -147,18 +155,37 @@ build of a worker that does not pass. A worker passes when:
 a class of the worker directly) is not covered for the audit: everything is tested through
 `collect`, `transform` and `send`, error cases included. In practice:
 
-- create the worker after the harness, inside its block, so that its constructor counts:
-  `try (WorkerHarness harness = WorkerHarness.create()) { harness.transform(new MyTransformer(...)); }`;
+- let the harness build the worker from its configuration, so that the configuration and the
+  constructor count: `harness.transform(MyTransformerConfiguration.class, values)`;
 - reach each branch by what the worker receives: the files of the input bin, the body of the
   webhook, the store, what the stand-in of the external system answers;
 - a helper class of the module is covered by the executions that use it, not by its own unit test;
 - the directory-based method a bin-based worker must still declare (deprecated, never called for
   it) is not asked to be run.
 
+A method no execution can run is declared `@Unwatched`, with its kind and its reason, rather than
+run by a contrived test:
+
+```java
+@Unwatched(kind = Unwatched.Kind.NEVER_CALLED, reason = "HttpClient checks the server through SSLEngine only")
+public void checkServerTrusted(X509Certificate[] chain, String authType) { }
+```
+
+| Kind | For | Checked |
+| --- | --- | --- |
+| `NEVER_CALLED` | a method required by a type the worker extends or implements, that neither the platform nor the JDK calls | it overrides a method of a supertype: otherwise it is dead code, to delete |
+| `NOT_REPRODUCIBLE` | code that may run on the platform but that no test can bring about (an interruption at the stop of the platform, a full disk) | accepted only when `xdh.audit.unwatched` names it |
+
+Whatever its kind, a declared method must not run under the harness: when it does, it is watched,
+and the audit asks to remove the declaration. The reason is never blank. The build log and the
+attestation name each declared method with its kind and its reason, for the one who signs it, and
+the attestation says `100% of the watched lines`.
+
 The build log names each class with the number of lines no execution ran.
 
 | Property | Default | Use |
 | --- | --- | --- |
+| `xdh.audit.unwatched` | `NEVER_CALLED` | the kinds of `@Unwatched` the build accepts, separated by commas |
 | `xdh.audit.attestation` | none | where to write the attestation of a worker that passes: the SHA-256 of the jar this build made, the workers executed, the plugin that audited. The signing CI signs it and publishes it next to the jar; the platform trusts the audit and loads a jar whose SHA-256 is the one of a signed attestation |
 
 A worker that sets the `argLine` of Surefire or Failsafe keeps `@{argLine}` in it, for the
