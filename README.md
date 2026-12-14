@@ -141,7 +141,10 @@ build of a worker that does not pass. A worker passes when:
 - every collector, transformer and sender of the module was executed at least once under the
   harness;
 - no execution broke a rule above, even in a test that expected it;
-- every line of the module is run under the harness: what is not run there is not watched.
+- every line of the module is run under the harness: what is not run there is not watched;
+- the jar holds nothing else: each of its classes is, byte for byte, a class of the module as it
+  was audited or a class of a declared dependency. Nothing is added to the jar after the tests,
+  and a library is shipped as it is (a shaded jar is fine, a relocated or rewritten class is not).
 
 **Only the lines run under the harness count.** A line run by another test (a unit test that calls
 a class of the worker directly) is not covered for the audit: everything is tested through
@@ -160,6 +163,16 @@ The build log names each class with the number of lines no execution ran.
 | Property | Default | Use |
 | --- | --- | --- |
 | `xdh.audit.attestation` | none | where to write the attestation of a worker that passes: the SHA-256 of the jar this build made, the workers executed, the plugin that audited. The signing CI signs it and publishes it next to the jar; the platform trusts the audit and loads a jar whose SHA-256 is the one of a signed attestation |
+| `xdh.audit.reports` | `target/xdh-execution-audit` | where the harness writes its reports (a system property of the JVM of the tests) and where the goal reads them |
+| `xdh.audit.jar` | the jar of the build | the jar to audit when the goal is called alone, after the build |
+
+Given on the command line, these three properties win over what the POM of the worker
+configures. The signing CI relies on it: it does not trust the POM to run the audit. It builds the
+jar (`package -DskipTests`), runs the tests itself under its own harness, coverage agent and JVM
+settings, then calls `fr.xelians:datahub-studio-maven-plugin:<version>:audit-execution` by its
+coordinates. A POM that skips the tests, changes their `argLine` or configures the goal changes
+nothing to what the CI runs; in a local build, `mvn verify` gives the same verdict through
+`datahub-studio-worker-parent`.
 
 A worker that sets the `argLine` of Surefire or Failsafe keeps `@{argLine}` in it, for the
 coverage agent.
